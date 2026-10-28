@@ -28,7 +28,20 @@ REPORTS = PROJECT / "data" / "reports"
 DENY = {"feder-cr/invisible_playwright_mcp",   # bot-detection evasion tooling
         "openai/codex", "pq-code-package/mlkem-native", "PQClean/PQClean", "huggingface/transformers",
         "huggingface/trl", "rust-lang/rust", "streamlit/streamlit", "microsoft/playwright", "n8n-io/n8n",
-        "openai/openai-python", "openai/openai-agents-python", "openai/openai-node", "bojieli/ai-agent-book"}
+        "openai/openai-python", "openai/openai-agents-python", "openai/openai-node", "bojieli/ai-agent-book",
+        "stepm01/LogWhisperer"}               # user 10-20: his own team project — he does everything there himself
+
+
+def denied(full: str) -> bool:
+    return (full or "").lower() in {d.lower() for d in DENY}
+
+
+def blocked(full: str) -> bool:
+    """Never-touch list, or (with PRESTIGE_GATE on) not a famous / big-tech / AI-lab repo (osc/prestige.py)."""
+    if denied(full):
+        return True
+    from . import prestige
+    return bool(config.setting("PRESTIGE_GATE")) and not prestige.allowed(full)
 
 
 def _pid_alive(pid: int) -> bool:
@@ -162,7 +175,7 @@ def pick_repos(n: int, reanalyze_days: float | None = None) -> list[str]:
     def ok(r: dict) -> bool:
         full = r["full_name"]
         from .backoff import is_backed_off
-        if full in seen or full in DENY or full in busy or r.get("archived") or is_backed_off(full):
+        if full in seen or blocked(full) or full in busy or r.get("archived") or is_backed_off(full):
             return False
         seen.add(full)
         raw = r.get("raw") if isinstance(r.get("raw"), dict) else json.loads(r.get("raw") or "{}")
@@ -235,7 +248,7 @@ def candidates(repos: list[str]) -> list[dict]:
 
     def ok(o) -> bool:
         return (o["kind"] not in ("docs", "tests", "chore") and (o["priority"] or 0) >= minp
-                and (o["accept_likelihood"] or 0) >= mina and o["repo"] not in busy
+                and (o["accept_likelihood"] or 0) >= mina and o["repo"] not in busy and not blocked(o["repo"])
                 and not (config.setting("AUTO_OPEN") and _not_openable({"repo": o["repo"]})))
 
     fresh, backlog, seen = [], [], set()
@@ -249,7 +262,7 @@ def candidates(repos: list[str]) -> list[dict]:
                      "r.full_name, r.topics, r.description, r.language FROM opportunities o JOIN repos r ON r.full_name=o.repo "
                      "WHERE o.status='proposed' AND o.created_at>=? ORDER BY o.priority*o.accept_likelihood DESC", (max_age,)):
         from .backoff import is_backed_off
-        if o["repo"] in seen or o["repo"] in DENY or is_backed_off(o["repo"]) or not ok(o) or needs_gpu(o):
+        if o["repo"] in seen or blocked(o["repo"]) or is_backed_off(o["repo"]) or not ok(o) or needs_gpu(o):
             continue
         if re.search(r"\b(cuda|gpu|nccl|deepspeed|rocm|triton kernel|fsdp)\b", o["title"] or "", re.I):
             continue   # the fix itself needs a GPU to test
@@ -498,6 +511,12 @@ def run(dry: bool = False) -> dict:
             # 2. already-built changes first: opening them costs almost nothing
             if not dry and config.setting("AUTO_OPEN") and len(opened_on(day)) < target:
                 opened += open_quota(target - len(opened_on(day)))
+            if config.setting("PRESTIGE_GATE") and not dry:
+                try:                                  # judge newly scanned repos before picking (cached forever)
+                    from .prestige import sweep
+                    sweep()
+                except Exception as e:
+                    log.warn(STAGE, f"prestige sweep failed (unjudged repos stay blocked): {e}")
             repos = pick_repos(int(config.setting("DAILY_MAX_REPOS"))) if budget > 1 else []
             log.info(STAGE, f"repos picked: {repos}")
             if not dry and repos:

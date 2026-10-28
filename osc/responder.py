@@ -682,6 +682,9 @@ def run(dry: bool = False, draft: bool = False, force: bool = False, only: str |
         for c in db.rows("SELECT * FROM changes WHERE status='submitted' AND pr_url LIKE 'https://github.com/%/pull/%' ORDER BY updated_at DESC"):
             if only and c["pr_url"] != only:
                 continue
+            from .daily import denied
+            if denied(c["repo"]):
+                continue
             pr = fetch_pr(c["repo"], int(c["pr_url"].rsplit("/", 1)[1]))
             if not pr or pr.get("state") != "OPEN":
                 continue                                # merges and closures are recorded by the dashboard poller and the daily run

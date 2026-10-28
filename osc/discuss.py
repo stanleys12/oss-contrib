@@ -21,19 +21,28 @@ import time
 import traceback
 
 from . import config, db, log
-from .analyzer import ensure_clone
+from .analyzer import ensure_clone, workspace_path
 from .claude_runner import extract_json, run_claude
 from .daily import PROJECT
 from .opener import _strip_dashes
-from .responder import _clip, _epoch, _gh
+from .responder import _clip, _epoch, _gh as _gh_raw
+
+
+def _gh(*args: str, **kw) -> tuple[int, str]:
+    """responder._gh, but a hung gh call becomes a normal failure (rc 124) instead of crashing the run (10-16)."""
+    import subprocess
+    try:
+        return _gh_raw(*args, **kw)
+    except subprocess.TimeoutExpired:
+        return 124, "gh timed out"
 
 STAGE = "discuss"
 STATE_F = PROJECT / "data" / "discuss_state.json"
 LOCK = PROJECT / "data" / "discuss.lock"
 
-SEARCH = """query($q: String!) { search(query: $q, type: DISCUSSION, first: 50) { nodes { ... on Discussion {
+SEARCH = """query($q: String!, $after: String) { search(query: $q, type: DISCUSSION, first: 50, after: $after) { pageInfo { hasNextPage endCursor } nodes { ... on Discussion {
   id number title url body createdAt updatedAt isAnswered locked author { login } authorAssociation
-  category { name isAnswerable } repository { nameWithOwner defaultBranchRef { target { oid } } }
+  category { name isAnswerable } repository { nameWithOwner stargazerCount isArchived diskUsage defaultBranchRef { target { oid } } }
   comments(first: 20) { totalCount nodes { author { login } authorAssociation createdAt body isAnswer } }
 } } } }"""
 
@@ -99,7 +108,7 @@ def pool() -> list[str]:
     """Repos whose Q&A we answer in: ones we contribute to, plus the best-ranked repos in our domains."""
     from .daily import DENY
     mine = our_repos()
-    extra = [r["full_name"] for r in db.rows("SELECT full_name, raw FROM repos WHERE archived IS NOT 1 AND stars >= 1500 ORDER BY score DESC LIMIT ?",
+    extra = [r["full_name"] for r in db.rows("SELECT full_name, raw FROM repos WHERE archived IS NOT 1 AND stars >= 1000 ORDER BY score DESC LIMIT ?",
                                              (int(config.setting("DISCUSS_EXTRA_REPOS")) * 2,))
              if r["full_name"] not in DENY and '"ai_prohibited": true' not in (r["raw"] or "")]
     from .backoff import repos as backed_off
@@ -124,45 +133,154 @@ def accept_rate(repo: str, st: dict) -> float:
     return rate
 
 
+def _search(q: str, pages: int = 1) -> list[dict]:
+    """Discussion search, up to `pages` x 50 results; a slow GitHub answer gets a second try before the page is given up."""
+    out, after = [], None
+    for _ in range(pages):
+        page = None
+        for attempt in (1, 2):
+            args = ["api", "graphql", "-f", f"query={SEARCH}", "-f", f"q={q}"] + (["-f", f"after={after}"] if after else [])
+            rc, raw = _gh(*args)
+            if rc == 0:
+                try:
+                    page = (json.loads(raw).get("data") or {}).get("search") or {}
+                    break
+                except Exception:
+                    pass
+            if attempt == 1:
+                time.sleep(3)
+        if page is None:
+            log.warn(STAGE, f"discussion search failed: {raw[:160]}")
+            break
+        out += [d for d in page.get("nodes") or [] if d]
+        pi = page.get("pageInfo") or {}
+        if not pi.get("hasNextPage"):
+            break
+        after = pi.get("endCursor")
+    return out
+
+
 def candidates(me: str, st: dict) -> list[dict]:
+    """Unanswered Q&A worth answering: from the repos we know (pool) and, since 10-14, from a GitHub-wide search for
+    recent how-to questions in any well-starred repo. Both go through the same filters and the accept-rate floor."""
+    from .daily import DENY
+    from .backoff import repos as backed_off
     now = time.time()
     max_age = float(config.setting("DISCUSS_MAX_AGE_DAYS")) * 86400
-    out = []
-    repos = pool()
+    min_rate = float(config.setting("DISCUSS_MIN_ACCEPT_RATE"))
+    min_stars = int(config.setting("DISCUSS_MIN_STARS"))
+    max_repo_kb = int(config.setting("DISCUSS_MAX_REPO_MB")) * 1024
+    skip_repos = set(DENY) | set(backed_off())
     mine = set(our_repos())
+    out, seen_urls = [], set()
+
+    def consider(d: dict, wide: bool) -> None:
+        if d.get("locked") or d.get("isAnswered") or not (d.get("category") or {}).get("isAnswerable"):
+            return
+        if d["url"] in st["seen"] or d["url"] in seen_urls or (d.get("author") or {}).get("login") == me:
+            return
+        repo = d["repository"]["nameWithOwner"]
+        if repo in skip_repos or d["repository"].get("isArchived"):
+            return
+        if wide and int(d["repository"].get("stargazerCount") or 0) < min_stars:
+            return
+        if int(d["repository"].get("diskUsage") or 0) > max_repo_kb and not workspace_path(repo).exists():
+            return                          # answering needs a clone; a multi-GB fetch is not worth one comment
+        if len((d.get("body") or "").strip()) < 60:
+            return                          # a title alone is never enough to answer from the code
+        age = now - _epoch(d["createdAt"])
+        if age > max_age or age < 3600:
+            return
+        cs = d["comments"]["nodes"]
+        if any((c.get("author") or {}).get("login") == me for c in cs):
+            return
+        if any(c.get("authorAssociation") in ("MEMBER", "OWNER", "COLLABORATOR") for c in cs):
+            return                          # a maintainer is already on it
+        if d["comments"]["totalCount"] > 4:
+            return
+        asker = (d.get("author") or {}).get("login")
+        if cs and (cs[-1].get("author") or {}).get("login") != asker:
+            return                          # someone replied and the asker has not come back: probably answered
+        rate = accept_rate(repo, st)
+        if rate < min_rate:
+            return                          # askers there rarely mark answers (our own repos included: agentscope-java was 0/12)
+        asker_active = now - _epoch(d["updatedAt"]) < 3 * 86400
+        d["_score"] = (4 * rate + (2 if asker_active else 0) + (1.5 if age < 4 * 86400 else 0)
+                       + (1 if d["comments"]["totalCount"] == 0 else 0) + (0.5 if repo in mine else 0) - age / max_age)
+        d["_source"] = "wide" if wide else "pool"
+        seen_urls.add(d["url"])
+        out.append(d)
+
+    repos = pool()
     for i in range(0, len(repos), 6):          # the search query has a length limit
-        q = " ".join(f"repo:{r}" for r in repos[i:i + 6]) + " is:unanswered is:open"
-        rc, raw = _gh("api", "graphql", "-f", f"query={SEARCH}", "-f", f"q={q}")
-        if rc != 0:
-            log.warn(STAGE, f"discussion search failed: {raw[:160]}")
-            continue
-        for d in (json.loads(raw).get("data") or {}).get("search", {}).get("nodes") or []:
-            if not d or d.get("locked") or d.get("isAnswered") or not (d.get("category") or {}).get("isAnswerable"):
-                continue
-            if d["url"] in st["seen"] or (d.get("author") or {}).get("login") == me:
-                continue
-            age = now - _epoch(d["createdAt"])
-            if age > max_age or age < 3600:
-                continue
-            cs = d["comments"]["nodes"]
-            if any((c.get("author") or {}).get("login") == me for c in cs):
-                continue
-            if any(c.get("authorAssociation") in ("MEMBER", "OWNER", "COLLABORATOR") for c in cs):
-                continue                        # a maintainer is already on it
-            if d["comments"]["totalCount"] > 4:
-                continue
-            asker = (d.get("author") or {}).get("login")
-            if cs and (cs[-1].get("author") or {}).get("login") != asker:
-                continue                        # someone replied and the asker has not come back: probably answered
-            repo = d["repository"]["nameWithOwner"]
-            rate = accept_rate(repo, st)
-            if rate < float(config.setting("DISCUSS_MIN_ACCEPT_RATE")) and repo not in mine:
-                continue                        # askers there rarely mark answers
-            asker_active = now - _epoch(d["updatedAt"]) < 3 * 86400
-            d["_score"] = (4 * rate + (2 if asker_active else 0) + (1.5 if age < 4 * 86400 else 0)
-                           + (1 if d["comments"]["totalCount"] == 0 else 0) + (0.5 if repo in mine else 0) - age / max_age)
-            out.append(d)
+        for d in _search(" ".join(f"repo:{r}" for r in repos[i:i + 6]) + " is:unanswered is:open"):
+            consider(d, wide=False)
+    since = time.strftime("%Y-%m-%d", time.localtime(now - min(max_age, 7 * 86400)))
+    for phrase in config.setting("DISCUSS_WIDE_QUERIES") or []:
+        for d in _search(f'"{phrase}" is:unanswered is:open created:>={since} sort:created-desc', pages=int(config.setting("DISCUSS_WIDE_PAGES"))):
+            consider(d, wide=True)
+    log.info(STAGE, f"{len(out)} candidate question(s): {sum(1 for d in out if d['_source'] == 'pool')} from known repos, "
+                    f"{sum(1 for d in out if d['_source'] == 'wide')} from the wide search")
     return sorted(out, key=lambda d: -d["_score"])
+
+
+TRIAGE_SCHEMA = {
+    "type": "object",
+    "properties": {"verdicts": {"type": "array", "items": {"type": "object", "properties": {
+        "n": {"type": "integer"},
+        "kind": {"type": "string", "enum": ["howto", "bug_report", "feature_request", "maintainer_decision", "hardware_or_env",
+                                            "too_vague", "not_a_question", "opinion"]},
+        "answerable_from_code": {"type": "boolean"},
+        "why": {"type": "string"}}, "required": ["n", "kind", "answerable_from_code"]}}},
+    "required": ["verdicts"],
+}
+
+TRIAGE_PROMPT = """You are sorting GitHub Discussions questions before anyone spends time on them. You do not have the code; a colleague
+who DOES have the full source checkout and docs will answer the ones you keep. For each question decide what kind it is, and
+whether that colleague could answer it with confidence from the code and docs alone, without hardware, accounts, private
+data, or knowing the maintainers' plans. "howto" = the asker wants to know how the software works or how to do something
+with it (usage, configuration, API, behaviour, where something lives). Bug reports, feature requests, "will you support X",
+release/roadmap questions, hardware/performance tuning, "it broke after I upgraded" with no details, showcases and opinion
+polls are NOT howto. When in doubt between howto and bug_report, pick howto if the asker is asking how to achieve a result
+rather than reporting that the software is wrong. Do not use any tools. Reply with JSON only.
+
+__ITEMS__"""
+
+
+def triage(cands: list[dict], st: dict) -> tuple[list[dict], float]:
+    """Cheap no-tools pass (user 10-14: aim for 10 answers a day): drop what the full agent would decline anyway, before
+    any repo gets cloned. 33 drafts on the first wide run produced 1 answer; 24 of the 33 were obviously not how-to questions."""
+    kept, cost = [], 0.0
+    tri = st.setdefault("triaged", {})
+    todo = [d for d in cands if d["url"] not in tri]
+    kept += [d for d in cands if tri.get(d["url"]) == "howto"]
+    for i in range(0, len(todo), 12):
+        batch = todo[i:i + 12]
+        items = "\n\n".join(f"### {k + 1}. [{d['repository']['nameWithOwner']}] {d['title']}\n{_clip(d.get('body') or '', 1200)}" for k, d in enumerate(batch))
+        res = run_claude(TRIAGE_PROMPT.replace("__ITEMS__", items), PROJECT, model=config.setting("DISCUSS_TRIAGE_MODEL"), max_turns=3,
+                         stage="discuss-triage", repo=None, json_schema=TRIAGE_SCHEMA, max_budget_usd=0.3, timeout_s=300,
+                         disallowed_tools=["Bash", "Read", "Grep", "Glob", "LS", "Edit", "Write", "WebFetch", "WebSearch", "Task", "NotebookEdit"])
+        cost += res.cost_usd
+        v = res.structured if isinstance(res.structured, dict) else extract_json(res.text)
+        verdicts = {int(x.get("n", 0)): x for x in ((v or {}).get("verdicts") or []) if isinstance(x, dict)}
+        for k, d in enumerate(batch):
+            x = verdicts.get(k + 1)
+            if not x:                   # no verdict: let the full agent decide, as before
+                kept.append(d)
+                continue
+            # keep every howto: the full agent (with the code) is the judge of answerability, and a decline there costs ~$0.10.
+            # Triage's job is only to drop what no amount of code reading can answer.
+            ok = x.get("kind") == "howto"
+            tri[d["url"]] = "howto" if ok else f"{x.get('kind')}: {str(x.get('why', ''))[:120]}"
+            if ok:
+                kept.append(d)
+            else:
+                st["seen"][d["url"]] = time.time()
+    if len(tri) > 3000:                 # keep the state file small
+        for u in list(tri)[:-2000]:
+            tri.pop(u, None)
+    log.info(STAGE, f"triage kept {len(kept)} of {len(cands)} candidate(s) (${cost:.2f})")
+    return sorted(kept, key=lambda d: -d["_score"]), cost
 
 
 def _comments_text(d: dict) -> str:
@@ -237,11 +355,73 @@ def accepted(me: str) -> list[str]:
 THREAD = """query($o: String!, $n: String!, $k: Int!) { repository(owner: $o, name: $n) { defaultBranchRef { target { oid } } discussion(number: $k) {
   id number title url body createdAt updatedAt isAnswered locked author { login } answer { author { login } }
   repository { nameWithOwner defaultBranchRef { target { oid } } } category { name isAnswerable }
-  comments(first: 40) { totalCount nodes { id url author { login } authorAssociation createdAt body isAnswer
+  comments(first: 40) { totalCount nodes { id url author { login } authorAssociation createdAt body isAnswer upvoteCount
     replies(first: 30) { nodes { id author { login } createdAt body } } } }
 } } }"""
 
-THANKS = re.compile(r"\b(thanks?|thank you|thx|works?( now)?|worked|that did it|solved|fixed it|perfect|got it working|that helped)\b", re.I)
+# askers write in their own language (agentscope-java#3530 thanked us in Chinese and was missed)
+THANKS = re.compile(r"\b(thanks?|thank you|thx|works?( now)?|worked|that did it|solved|fixed it|perfect|got it working|that helped|found the issue|gracias|merci|danke|obrigado)\b|感谢|谢谢|解决了|帮助|ありがとう|감사", re.I)
+# "still" alone is not a complaint ("the filesystem was still using the old config" explained a fix on #3522); need a problem word with it
+UNRESOLVED = re.compile(r"\?|\bbut\b|however|still (not|doesn|does not|fails?|failing|broken|getting|see|have|happens)|doesn.t|didn.t|\berror\b|not work", re.I)
+
+
+def _thread(url: str) -> dict | None:
+    owner, name, _, num = url.split("github.com/")[1].split("#")[0].split("/")[:4]
+    rc, raw = _gh("api", "graphql", "-f", f"query={THREAD}", "-f", f"o={owner}", "-f", f"n={name}", "-F", f"k={int(num)}")
+    return ((json.loads(raw).get("data") or {}).get("repository") or {}).get("discussion") if rc == 0 else None
+
+
+def _track(rec: dict, d: dict, me: str) -> dict | None:
+    """Record what happened to one posted answer (for the dashboard tracker) and return our comment node.
+    outcome: accepted | answered_by:<login> | locked | open."""
+    rec["checked"] = time.time()
+    asker = (d.get("author") or {}).get("login")
+    ours = next((c for c in d["comments"]["nodes"] if c["url"] == rec["posted"].split("?")[0] or (c.get("author") or {}).get("login") == me), None)
+    if ours:
+        rec["upvotes"] = int(ours.get("upvoteCount") or 0)
+        replies = (ours.get("replies") or {}).get("nodes") or []
+        rec["asker_replies"] = sum(1 for r in replies if (r.get("author") or {}).get("login") == asker)
+        rec["asker_replies"] += sum(1 for c in d["comments"]["nodes"] if (c.get("author") or {}).get("login") == asker and c["createdAt"] > ours["createdAt"])
+    ans_by = ((d.get("answer") or {}).get("author") or {}).get("login")
+    if ans_by == me:
+        if not rec.get("accepted"):
+            rec["accepted"] = time.time()
+            log.ok(STAGE, f"answer accepted: {rec['posted']}", repo=rec["repo"])
+        rec["outcome"] = "accepted"
+    elif d.get("isAnswered"):
+        rec["outcome"] = f"answered_by:{ans_by or '?'}"
+    elif d.get("locked"):
+        rec["outcome"] = "locked"
+    else:
+        rec["outcome"] = "open"
+    return ours
+
+
+def refresh(me: str, st: dict) -> dict:
+    """Dashboard refresh: re-check every posted answer (30 days), post nothing, spend nothing."""
+    for rec in st["drafts"]:
+        url = rec.get("posted") or ""
+        if url.startswith("https://") and time.time() - rec["ts"] < 30 * 86400:
+            d = _thread(url)
+            if d:
+                _track(rec, d, me)
+    _save(st)
+    return tracker(st)
+
+
+def tracker(st: dict) -> dict:
+    """What the top-of-dashboard strip shows: answers given, askers who came back, nudges, acceptances."""
+    posted = [r for r in st.get("drafts", []) if str(r.get("posted", "")).startswith("https://")]
+    t0 = time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d"))
+    rows = [{"repo": r.get("repo"), "title": r.get("title"), "url": r["posted"], "ts": r["ts"], "asker_replies": int(r.get("asker_replies") or 0),
+             "upvotes": int(r.get("upvotes") or 0), "nudged": bool(r.get("nudged")), "followups": int(r.get("followups") or 0),
+             "outcome": r.get("outcome") or "open", "checked": r.get("checked")} for r in sorted(posted, key=lambda r: -r["ts"])]
+    return {"answers": len(posted), "answers_today": sum(1 for r in posted if r["ts"] >= t0),
+            "replied": sum(1 for r in rows if r["asker_replies"]), "nudged": sum(1 for r in rows if r["nudged"]),
+            "accepted": sum(1 for r in rows if r["outcome"] == "accepted"),
+            "answered_by_other": sum(1 for r in rows if r["outcome"].startswith("answered_by")),
+            "needed": 2, "target_today": int(config.setting("DISCUSS_DAILY_TARGET")),
+            "last_checked": max((r["checked"] or 0 for r in rows), default=None), "rows": rows}
 
 
 def followups(me: str, st: dict) -> list[dict]:
@@ -252,19 +432,11 @@ def followups(me: str, st: dict) -> list[dict]:
         url = rec.get("posted") or ""
         if not url.startswith("https://") or time.time() - rec["ts"] > 21 * 86400 or rec.get("accepted"):
             continue
-        owner, name, _, num = url.split("github.com/")[1].split("#")[0].split("/")[:4]
-        rc, raw = _gh("api", "graphql", "-f", f"query={THREAD}", "-f", f"o={owner}", "-f", f"n={name}", "-F", f"k={int(num)}")
-        d = ((json.loads(raw).get("data") or {}).get("repository") or {}).get("discussion") if rc == 0 else None
+        d = _thread(url)
         if not d:
             continue
-        if ((d.get("answer") or {}).get("author") or {}).get("login") == me:
-            rec["accepted"] = time.time()
-            log.ok(STAGE, f"answer accepted: {url}", repo=rec["repo"])
-            continue
-        if d["isAnswered"] or d["locked"]:
-            continue
-        ours = next((c for c in d["comments"]["nodes"] if c["url"] == url.split("?")[0] or (c.get("author") or {}).get("login") == me), None)
-        if not ours:
+        ours = _track(rec, d, me)
+        if rec["outcome"] != "open" or not ours:
             continue
         asker = (d.get("author") or {}).get("login")
         msgs = [(c["createdAt"], (c.get("author") or {}).get("login"), c["body"]) for c in d["comments"]["nodes"]]
@@ -274,7 +446,7 @@ def followups(me: str, st: dict) -> list[dict]:
         if not new:
             continue
         text = "\n\n".join(b for _, _, b in new)
-        if THANKS.search(text) and len(text) < 400 and not re.search(r"\?|but |however|still|doesn.t|didn.t|error", text, re.I):
+        if THANKS.search(text) and len(text) < 400 and not UNRESOLVED.search(text):
             if rec.get("nudged"):
                 continue
             body = "Glad that worked. If it answers your question, marking it as the answer helps the next person who searches for this."
@@ -294,6 +466,9 @@ def followups(me: str, st: dict) -> list[dict]:
             u = post(d, a["body"], reply_to=ours["id"], disclose=False)
             done.append({"url": u, "kind": "follow-up"})
             log.ok(STAGE, f"followed up {u}", repo=rec["repo"])
+        else:   # lm-eval#4233 burned all three tries in silence; at least say why
+            rec.setdefault("followup_declines", []).append(str(a.get("reason", ""))[:300])
+            log.warn(STAGE, f"follow-up {rec['followups']}/3 declined on {url}: {str(a.get('reason', ''))[:200]}", repo=rec["repo"])
     return done
 
 
@@ -319,6 +494,15 @@ def run(dry: bool = False) -> dict:
         except Exception as e:
             fu = []
             log.warn(STAGE, f"follow-ups failed: {e}")
+        try:
+            cands, tcost = triage(cands, st)
+            st["ledger"][day] = round(float(st["ledger"].get(day, 0)) + tcost, 2)
+            _save(st)
+        except Exception as e:
+            log.warn(STAGE, f"triage failed, drafting everything: {e}")
+        posted_today = sum(1 for r in st["drafts"] if str(r.get("posted", "")).startswith("http")
+                           and r["ts"] >= time.mktime(time.strptime(day, "%Y-%m-%d")))
+        log.info(STAGE, f"today {posted_today}/{int(config.setting('DISCUSS_DAILY_TARGET'))} answers posted (target), cap {int(config.setting('DISCUSS_MAX_PER_DAY'))}")
         # drafts that passed the checker earlier and are still unanswered go first
         if config.setting("DISCUSS_AUTO_POST"):
             for rec in [r for r in st["drafts"] if r["answer"] and not r["posted"] and time.time() - r["ts"] < 3 * 86400]:

@@ -69,6 +69,9 @@ def ensure_clone(full_name: str, default_branch: str | None = None, fresh: bool 
             restore(full_name)      # brings back the parked work branches, then falls through to a normal refresh
     if path.exists():
         assert_workspace_free(path)
+        if not (path / ".git").exists():       # half-deleted clone: never run git in it (it would hit a parent repo)
+            log.warn(STAGE, "clone dir has no .git; recloning", repo=full_name)
+            shutil.rmtree(path)
     url = f"https://github.com/{full_name}.git"
     depth = str(config.setting("CLONE_DEPTH"))
     if fresh and path.exists():

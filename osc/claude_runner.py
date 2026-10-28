@@ -104,6 +104,11 @@ def run_claude(prompt: str, cwd: Path, *, model: str, max_turns: int, stage: str
 
     t0 = time.time()
     res = ClaudeResult(ok=False)
+    from .pause import is_paused
+    if not os.environ.get("OSC_IGNORE_PAUSE") and is_paused():   # "Pause builds": no new agents (discuss lane opts out)
+        res.error = "engine paused by user"
+        log.warn(stage, "claude not started: engine is paused", repo=repo)
+        return res
     lock = cwd / ".osc_agent_lock"
     try:
         lock.write_text(f"{stage} {os.getpid()} {int(t0)}\n")

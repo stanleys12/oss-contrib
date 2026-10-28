@@ -29,7 +29,7 @@ from pathlib import Path
 from . import config, db, log
 from .analyzer import ensure_clone, osc_dir
 from .claude_runner import extract_json, run_claude
-from .daily import DENY, PROJECT, needs_gpu, send_digest
+from .daily import DENY, blocked, PROJECT, needs_gpu, send_digest
 from .disclose import pvr_enabled
 from .housekeeping import apply_isolation
 
@@ -94,7 +94,7 @@ def candidates(n: int) -> list[str]:
     for dom in doms:
         for r in rank(limit=120, domain=dom):
             full = r["full_name"]
-            if full in seen or full in DENY or r.get("archived") or needs_gpu(r):
+            if full in seen or blocked(full) or r.get("archived") or needs_gpu(r):
                 continue
             seen.add(full)
             out.append(full)

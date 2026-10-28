@@ -19,8 +19,10 @@ async function refreshOverview() {
   try { overview = await api('/overview'); } catch (e) { return; }
   $('#worker-pill').textContent = overview.worker_alive ? 'worker: live' : 'worker: DOWN';
   $('#worker-pill').className = 'pill ' + (overview.worker_alive ? 'live' : '');
-  const cj = overview.current_job; $('#job-pill').textContent = cj ? '▶ ' + jobLabel(cj) : `idle · ${overview.queued.length} queued`;
-  $('#job-pill').className = 'pill ' + (cj ? 'live' : 'dim');
+  const cj = overview.current_job, pz = overview.pause || {};
+  $('#job-pill').textContent = pz.paused ? `⏸ paused · ${overview.queued.length} queued` : cj ? '▶ ' + jobLabel(cj) : `idle · ${overview.queued.length} queued`;
+  $('#job-pill').className = 'pill ' + (pz.paused ? 'paused' : cj ? 'live' : 'dim');
+  renderPause(pz);
 }
 function evRow(e) {
   const d = document.createElement('div'); d.className = 'ev ' + (e.level || '');
@@ -66,8 +68,11 @@ function todayHTML(t) {
     <div class="bar" style="position:relative"><b style="width:${prog * 100}%;background:var(${p.opened >= p.target ? '--ok' : '--acc'})"></b><i title="daily minimum" style="position:absolute;top:-3px;bottom:-3px;left:${minAt * 100}%;width:2px;background:var(--fg2)"></i></div>
     <div class="small row" style="justify-content:space-between;margin-top:2px"><span class="muted">0</span><span class="muted" style="margin-left:${minAt * 100 - 8}%">min ${p.target}</span><span class="muted">${cap}</span></div>
     <div class="small" style="margin:8px 0 4px">${p.opened >= cap ? `Daily cap of ${cap} reached. Nothing more opens today.` : p.opened >= p.target ? `Minimum met. Still opening ready PRs that pass every check, up to ${cap}.` : `Keeps hunting until ${p.target} are open, every hour around the clock, then keeps opening ready ones up to ${cap}.`}</div>
+    ${p.tier1 ? `<div class="small" style="margin:2px 0 4px">${p.tier1.opened >= p.tier1.min ? '✅' : '🎯'} <b>Tier-1 goal</b>: ${p.tier1.opened}/${p.tier1.min} flagship PR today${p.tier1.repos.length ? ' · ' + p.tier1.repos.map(esc).join(', ') : (p.tier1.opened >= p.tier1.min ? '' : ' — hunting llvm/cilium/opencv-class repos that pass every gate (never forced)')}</div>` : ''}
     <h3>Right now</h3>${r.active ? `<div>${badge('running')} <b>${esc(r.kind)}</b> ${r.repo ? `on <b>${esc(r.repo)}</b>` : ''} <span class="muted">since ${hm(r.since)}</span></div><div class="small mono" style="margin-top:4px">${esc(r.last)}</div>` : '<span class="muted">idle</span>'}
-    <h3>Next up</h3>${p.next.map(n => `<div class="small">${hm(n.at)} <span class="muted">(${inMin(n.at)})</span> · ${esc(n.what)}</div>`).join('')}
+    <h3>Next up</h3>${p.next.map(n => n.off
+      ? `<div class="small muted" title="this job is switched off in launchd, so it will not fire"><s>${hm(n.at)}</s> · ${esc(n.what)} · <b>off (job disabled)</b></div>`
+      : `<div class="small">${hm(n.at)} <span class="muted">(${inMin(n.at)})</span> · ${esc(n.what)}</div>`).join('')}
     ${p.scan_due ? `<div class="small">${new Date(p.scan_due * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })} · GitHub-wide repo discovery scan</div>` : ''}
     <h3>Budget & disk</h3><div class="small">$${p.budget_spent.toFixed(2)} of $${p.budget_cap.toFixed(0)} today</div><div class="bar"><b style="width:${bud * 100}%"></b></div>
     <div class="small" style="margin-top:6px">${p.free_gb} GB free ${p.free_gb < 15 ? badge('low', 'needs_work') : ''} · auto-cleanup every 30 min</div></div>`;
@@ -95,8 +100,9 @@ function badgesHTML(d) {
   const rows = d.badges.map(b => {
     const tiers = b.tiers.length ? `<div class="row small" style="gap:6px;margin-top:4px">${b.tiers.map((t, i) => `<span class="${b.count >= t ? 'pct' : 'muted'}" title="${['badge', 'bronze', 'silver', 'gold'][i]}">${['●', 'x2', 'x3', 'x4'][i]} ${fmt(t)}</span>`).join('')}</div>` : '';
     const bar = b.tiers.length ? `<div class="bar" style="margin-top:4px"><b style="width:${(b.next == null ? 1 : b.progress) * 100}%;background:var(${b.earned ? '--ok' : '--acc'})"></b></div>
-      <div class="small muted">${b.next == null ? 'top tier reached' : `${fmt(b.count)} / ${fmt(b.next)} for ${b.next_name}`}</div>` : '';
-    const state = b.earned ? badge(b.tier ? b.tier : 'earned', 'approve') : badge('not yet', 'needs_work');
+      <div class="small muted">${b.next == null ? 'qualifies for top tier · GitHub confirms on its own schedule' : `${fmt(b.count)} / ${fmt(b.next)} for ${b.next_name}`}</div>` : '';
+    // a computed tier is our estimate of what GitHub will credit, not GitHub's verdict — say so
+    const state = b.earned ? badge(b.tier ? (b.estimated ? `${b.tier} est.` : b.tier) : 'earned', 'approve') : badge('not yet', 'needs_work');
     return `<div class="ti"><div class="row"><b class="grow">${esc(b.name)}</b>${state}</div><div class="small muted">${esc(b.how)}${b.count != null ? ` · <b>${fmt(b.count)}</b>` : ''}</div>${bar}${tiers}${b.note ? `<div class="small" style="color:var(--fg2);margin-top:3px">${esc(b.note)}</div>` : ''}</div>`;
   }).join('');
   const got = d.badges.filter(b => b.earned).length;
@@ -333,5 +339,89 @@ async function vSettings() {
 }
 async function saveSettings() { const patch = {}; document.querySelectorAll('[data-k]').forEach(i => { let v = i.value; if (i.type === 'number') v = +v; else if (v === 'true' || v === 'false') v = v === 'true'; else if (v.startsWith('{')) v = JSON.parse(v); patch[i.dataset.k] = v; }); await post('/settings', patch); toast('saved'); }
 
+/* ---------------- ship button (manual trigger for the shipyard worker) ---------------- */
+async function shipNow() {
+  const btn = $('#ship-btn'); if (!btn) return;
+  if (btn.dataset.running === '1') { toast('already running — watch the status below'); return; }
+  btn.disabled = true; btn.textContent = '🚀 starting…';
+  try { const r = await post('/ship', {}); toast(`▶ started — shipping up to ${r.count} real PRs (stops at the daily cap)`); }
+  catch (e) { toast('ship failed: ' + e.message); btn.disabled = false; btn.textContent = '🚀 Ship PRs'; return; }
+  setTimeout(shipPoll, 1200);   // let the worker spawn, then reflect the live 'running' state
+}
+let shipTimer = null;
+async function shipPoll() {
+  clearInterval(shipTimer);
+  const upd = async () => {
+    try {
+      const s = await api('/ship/status');
+      const btn = $('#ship-btn'), el = $('#ship-status');
+      const m = (s.state || {}).merged || 0;
+      const last = (s.log && s.log.length) ? s.log[s.log.length - 1].replace(/^[\d-]+ [\d:]+\s+/, '') : '';
+      if (btn) { btn.dataset.running = s.running ? '1' : '0'; btn.disabled = !!s.running; btn.textContent = s.running ? '🚀 running…' : '🚀 Ship PRs'; }
+      if (el) el.innerHTML = `${s.running ? '▶ <b>running</b>' : 'idle'} · merged today ${m}/${s.daily_max || 50} · ${s.pending} queued` + (s.running && last ? `<br><span style="opacity:.65">${esc(last).slice(0, 64)}</span>` : '');
+    } catch (e) {}
+  };
+  await upd(); shipTimer = setInterval(upd, 5000);
+}
+
+/* ---------------- pause switch (quiet Mac: stops builds, agents and scheduled runs) ---------------- */
+function renderPause(p) {
+  const btn = $('#pause-btn'), sel = $('#pause-for'), el = $('#pause-status'); if (!btn) return;
+  if (p && p.paused) {
+    btn.textContent = '▶ Resume builds'; btn.classList.add('paused'); sel.style.display = 'none';
+    const until = p.until ? new Date(p.until * 1000) : null;
+    const when = until ? (until.toDateString() === new Date().toDateString() ? until.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : fmtT(p.until)) : null;
+    el.textContent = (when ? `paused · auto-resumes ${when}` : 'paused until you resume') + (p.running ? ` · ${p.running} still winding down` : '');
+  } else { btn.textContent = '⏸ Pause builds'; btn.classList.remove('paused'); sel.style.display = ''; el.textContent = ''; }
+}
+async function togglePause() {
+  const btn = $('#pause-btn'); if (!btn) return; btn.disabled = true;
+  try {
+    if (overview && overview.pause && overview.pause.paused) { await post('/resume'); toast('resumed — scheduled runs pick up on their next tick'); }
+    else {
+      const h = parseFloat($('#pause-for').value); const r = await post('/pause', { hours: h || null });
+      const n = (r.stopped || []).length; toast(`paused · stopped ${n} running process${n === 1 ? '' : 'es'}`);
+    }
+  } catch (e) { toast('pause failed: ' + e.message); }
+  btn.disabled = false; await refreshOverview();
+}
+
+/* ---------------- Galaxy Brain tracker strip (top of every page) ---------------- */
+let galaxyData = null;
+function renderGalaxy(g) {
+  galaxyData = g;
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  set('gb-score', `${g.accepted} / ${g.needed}`);
+  set('gb-answers', g.answers); set('gb-today', `(today ${g.answers_today}/${g.target_today || 10})`);
+  set('gb-replied', g.replied); set('gb-nudged', g.nudged); set('gb-accepted', g.accepted); set('gb-other', g.answered_by_other);
+  set('gb-checked', g.last_checked ? `checked ${ago(g.last_checked)} ago` : 'not checked yet');
+  const sc = document.getElementById('gb-score'); if (sc) sc.style.borderColor = g.accepted >= g.needed ? 'var(--ok)' : 'var(--pur)';
+  const det = document.getElementById('galaxy-detail');
+  if (det && det.style.display !== 'none') det.innerHTML = galaxyTable(g);
+}
+function galaxyTable(g) {
+  if (!g.rows.length) return '<div class="small muted">No answers posted yet.</div>';
+  const outcome = r => r.outcome === 'accepted' ? '<span class="acc">✔ marked as answer</span>'
+    : r.outcome.startsWith('answered_by') ? `<span class="oth">someone else's answer marked (${esc(r.outcome.split(':')[1])})</span>`
+    : r.outcome === 'locked' ? '<span class="no">locked</span>' : '<span class="no">open</span>';
+  return `<table><tr><th>posted</th><th>repo</th><th>question</th><th>asker replied</th><th>👍</th><th>nudged</th><th>outcome</th></tr>` +
+    g.rows.map(r => `<tr><td>${fmtT(r.ts)}</td><td>${esc(r.repo)}</td><td class="t"><a href="${esc(r.url)}" target="_blank">${esc(r.title || r.url)}</a></td>` +
+      `<td>${r.asker_replies ? `<span class="yes">yes · ${r.asker_replies}</span>` : '<span class="no">no</span>'}${r.followups ? ` <small class="muted">(${r.followups} follow-up${r.followups === 1 ? '' : 's'})</small>` : ''}</td>` +
+      `<td>${r.upvotes || ''}</td><td>${r.nudged ? '<span class="yes">yes</span>' : '<span class="no">–</span>'}</td><td>${outcome(r)}</td></tr>`).join('') + '</table>';
+}
+async function loadGalaxy() { try { renderGalaxy(await api('/galaxy')); } catch (e) {} }
+async function galaxyRefresh(btn) {
+  btn.disabled = true; btn.textContent = 'checking…';
+  try { renderGalaxy(await post('/galaxy/refresh')); toast('GitHub checked'); } catch (e) { toast('check failed: ' + e.message); }
+  btn.disabled = false; btn.textContent = 'check GitHub';
+}
+function galaxyToggle() {
+  const det = document.getElementById('galaxy-detail'); if (!det) return;
+  const show = det.style.display === 'none'; det.style.display = show ? '' : 'none';
+  if (show && galaxyData) det.innerHTML = galaxyTable(galaxyData);
+}
+
 /* ---------------- boot ---------------- */
-(async () => { parseHash(); const s = await api('/settings'); domainsCache = s.domains; await refreshOverview(); await render(); startSSE(); setInterval(refreshOverview, 10000); })();
+(async () => { parseHash(); const s = await api('/settings'); domainsCache = s.domains; await refreshOverview(); await render(); startSSE(); setInterval(refreshOverview, 10000);
+  $('#ship-btn')?.addEventListener('click', shipNow); $('#pause-btn')?.addEventListener('click', togglePause); shipPoll();
+  $('#gb-refresh')?.addEventListener('click', e => galaxyRefresh(e.currentTarget)); $('#gb-toggle')?.addEventListener('click', galaxyToggle); loadGalaxy(); setInterval(loadGalaxy, 60000); })();

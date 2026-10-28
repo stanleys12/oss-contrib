@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from pathlib import Path
 
@@ -81,8 +82,50 @@ def overview():
     current = db.row("SELECT * FROM jobs WHERE status='running' ORDER BY id DESC LIMIT 1")
     queued = db.rows("SELECT id, kind, target, created_at FROM jobs WHERE status='queued' ORDER BY id")
     recent_jobs = db.rows("SELECT id, kind, target, status, created_at, started_at, finished_at, error FROM jobs ORDER BY id DESC LIMIT 12")
+    from .pause import status as pause_status
     return {"counts": counts, "by_domain": by_domain, "current_job": current, "queued": queued, "recent_jobs": recent_jobs,
-            "last_scan": db.kv_get("last_scan"), "worker_alive": worker.is_alive(), "settings": config.all_settings()}
+            "last_scan": db.kv_get("last_scan"), "worker_alive": worker.is_alive(), "settings": config.all_settings(),
+            "pause": pause_status()}
+
+
+@app.get("/api/galaxy")
+def galaxy_get():
+    """Galaxy Brain tracker strip: answers given, askers who replied, nudges, acceptances (from discuss state)."""
+    from .discuss import _state, tracker
+    return tracker(_state())
+
+
+@app.post("/api/galaxy/refresh")
+def galaxy_refresh():
+    """Re-check every posted answer on GitHub now (read-only, posts nothing)."""
+    from .discuss import _state, refresh
+    from .responder import _gh
+    rc, me = _gh("api", "user", "-q", ".login")
+    if rc != 0:
+        raise HTTPException(502, me[:160])
+    return refresh(me.strip(), _state())
+
+
+@app.get("/api/pause")
+def pause_get():
+    from .pause import status as pause_status
+    return pause_status()
+
+
+@app.post("/api/pause")
+def pause_post(body: dict | None = None):
+    """Pause every heavy lane (scheduled runs, queued jobs, new agents) and stop what is running right now, so the
+    Mac is quiet and can sleep. `hours` sets an auto-resume; omit it to stay paused until Resume is clicked."""
+    from .pause import pause
+    body = body or {}
+    hours = body.get("hours")
+    return pause(float(hours) if hours else None, stop_running=bool(body.get("stop_running", True)))
+
+
+@app.post("/api/resume")
+def resume_post():
+    from .pause import resume
+    return resume()
 
 
 @app.get("/api/today")
@@ -108,6 +151,62 @@ def today_poll():
     from .today import poll, summary
     poll()
     return summary()
+
+
+_SHIPYARD = Path.home() / "shipyard"
+SHIP_DAILY_MAX = int(os.environ.get("SHIPYARD_DAILY_MAX", "50"))   # mirrors shipyard.py (user 10-14: 20 -> 50)
+
+
+@app.post("/api/ship")
+def ship(count: int = SHIP_DAILY_MAX):
+    """Human-triggered only (a button on the dashboard): run the shipyard worker to land real,
+    test-gated, merged PRs on the user's OWN repos (skilljail, skill-scanner). Each click fires a
+    background batch — nothing runs on a schedule. Returns at once; poll /api/ship/status."""
+    import os
+    import subprocess
+    script = _SHIPYARD / "shipyard.py"
+    if not script.exists():
+        raise HTTPException(404, "shipyard worker not installed at ~/shipyard")
+    from .pause import is_paused
+    if is_paused():
+        raise HTTPException(409, "engine is paused — resume builds first")
+    count = max(1, min(int(count), SHIP_DAILY_MAX))
+    log = _SHIPYARD / "logs" / "button.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "PATH": "/opt/homebrew/bin:/usr/local/bin:"
+           "/Library/Frameworks/Python.framework/Versions/3.13/bin:/usr/bin:/bin:"
+           + str(Path.home() / ".local/bin")}
+    cmd = f'for i in $(seq {count}); do python3 "{script}" || break; done'
+    fh = open(log, "a")
+    subprocess.Popen(["/bin/zsh", "-c", cmd], cwd=str(_SHIPYARD), env=env,
+                     stdout=fh, stderr=fh, start_new_session=True)
+    return {"started": True, "count": count}
+
+
+@app.get("/api/ship/status")
+def ship_status():
+    import subprocess
+    st, log_lines, pending, running = {}, [], 0, False
+    try:
+        st = json.loads((_SHIPYARD / "state.json").read_text())
+    except Exception:
+        pass
+    try:
+        log_lines = (_SHIPYARD / "logs" / "shipyard.log").read_text().splitlines()[-12:]
+    except Exception:
+        pass
+    try:
+        for ln in (_SHIPYARD / "backlog.jsonl").read_text().splitlines():
+            if ln.strip() and json.loads(ln).get("status", "pending") == "pending":
+                pending += 1
+    except Exception:
+        pass
+    try:  # a worker (or the batch loop) is live iff a shipyard.py process exists
+        r = subprocess.run(["pgrep", "-f", "shipyard.py"], capture_output=True, text=True, timeout=5)
+        running = bool(r.stdout.strip())
+    except Exception:
+        pass
+    return {"running": running, "state": st, "pending": pending, "log": log_lines, "daily_max": SHIP_DAILY_MAX}
 
 
 @app.get("/api/repos")

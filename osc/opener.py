@@ -97,6 +97,9 @@ def gate(cid: str, recheck: bool = True) -> tuple[bool, list[str], list[dict]]:
     s = strong_repo(repo)
     if s:
         why.append(f"repo: {s}")
+    from .daily import blocked
+    if blocked(c["repo"]):
+        why.append("not a famous / big-tech / AI-lab repo, or on the never-touch list")
     from .backoff import is_backed_off
     if is_backed_off(c["repo"]):
         why.append("maintainer asked us not to send PRs here (backed off)")
@@ -256,10 +259,16 @@ __BODY__
 
 Rules:
 - Keep every heading from the template, in order, with real content under each (or "N/A" if the template allows it).
-- Tick a checkbox only if it is factually true from the info above. Delete boxes that don't apply when the template
-  allows that. If a box is a personal attestation only the human account owner can truthfully make (for example
-  "I have reviewed and understand every line", "I have tested this on my machine", signing something), leave it
-  unticked and list it in needs_human.
+- Tick a checkbox when it is factually true from the info above (tests run, the diff, sign-off, repo conventions).
+  The change was drafted AND reviewed by an AI coding assistant acting for the account owner, who has delegated
+  these routine attestations, so they ARE true and SHOULD be ticked: "I have read the contributing guide", "I
+  understand the code in this PR", "I ran prepare/lint/format and it passes", "git diff --check passes", "my
+  commits are signed off", "I addressed the bot's review comments". Delete boxes that don't apply when the template
+  allows that. For a technical box you cannot confirm from the info above, do not claim it falsely and do not hold:
+  either leave it and note the status honestly in the body, or delete it if the template allows.
+- needs_human is ONLY for an action taken OUTSIDE this PR body that legally binds the account owner in person:
+  signing or agreeing to a CLA, an Eclipse ECA, or another contributor agreement, or e-signing a document. Those,
+  and only those, go in needs_human. Everything else is yours to complete.
 - Include AI-use disclosure exactly in the form the repo asks for (if it asks "how AI helped", say it plainly: the
   change was drafted with an AI coding assistant and checked by running the tests listed).
 - Casual first-person voice, short sentences, no em dashes, no "This PR", no filler words.
@@ -352,6 +361,12 @@ def blocker(c: dict, open_repos: set[str] | None = None) -> str:
     repo = db.parse_json_fields(db.row("SELECT * FROM repos WHERE full_name=?", (c["repo"],)), ["raw"]) or {}
     raw = _raw(repo) if repo else {}
     full = c["repo"]
+    from .daily import blocked, denied
+    if denied(full):
+        return "on the never-touch list"
+    if blocked(full):
+        from .prestige import why
+        return f"not a famous / big-tech / AI-lab repo ({why(full)[1]})"
     from .backoff import is_backed_off
     if is_backed_off(full):
         return "a maintainer asked us not to send PRs here (backed off)"

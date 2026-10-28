@@ -15,6 +15,11 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
 REPORTS_DIR = DATA_DIR / "reports"
 WORKSPACE_DIR = ROOT / "workspace"
+# 10-27: a clone dir that lost its .git made `git checkout -f / reset --hard / clean -fdx` walk UP into this
+# engine's own repo and wipe its uncommitted work. Git (ours, agents', every child process) must never search
+# above a workspace clone for a repository.
+os.environ["GIT_CEILING_DIRECTORIES"] = os.pathsep.join(
+    dict.fromkeys([str(WORKSPACE_DIR), str(WORKSPACE_DIR.resolve()), str(ROOT / ".maint"), os.environ.get("GIT_CEILING_DIRECTORIES", "")]).keys()).strip(os.pathsep)
 LOGS_DIR = ROOT / "logs"
 PROMPTS_DIR = ROOT / "prompts"
 UI_DIR = ROOT / "ui"
@@ -30,6 +35,8 @@ for _d in (DATA_DIR, REPORTS_DIR, WORKSPACE_DIR, LOGS_DIR):
 # --------------------------------------------------------------------------------------
 DEFAULTS = {
     "MIN_STARS": 1000,            # "well known" floor
+    "PRESTIGE_GATE": True,        # user 10-27: only famous repos / big tech / AI labs (osc/prestige.py)
+    "PRESTIGE_MODEL": "sonnet",
     "MAX_STARS": 200000,
     "PUSHED_WITHIN_DAYS": 45,     # must be actively maintained
     "MAX_OPEN_PRS_SOFT": 400,     # crowding penalty starts here
@@ -67,6 +74,10 @@ DEFAULTS = {
     "STRONG_MIN_COMMITS_90D": 30,
     "STRONG_MIN_EXT_MERGE": 0.25, # share of outside-contributor PRs that get merged
     "CLA_SIGNED": ["google"],     # CLA families already signed; others are not auto-opened until signed
+    # ---- tier-1 daily goal (user 2026-10-09: at least one PR a day in a flagship "tier 1" repo) ----
+    "TIER1_DAILY_MIN": 1,        # minimum PRs a day that must land in a tier-1 (flagship) repo
+    "TIER1_RESCUE_USD": 60.0,    # own daily budget for the tier-1 keeper (separate ledger; never eats DAILY_RESCUE_USD)
+    "TIER1_MAX_REPOS": 8,        # tier-1 repos scouted per tier-1 run
     # ---- follow-up on open PRs (user requirement 2026-10-04: answer feedback and push fixes without a human) ----
     "RESPOND_ENABLED": True,
     "RESPOND_DELAY_HOURS": 2.0,   # leave feedback alone this long after the newest comment (reviewers post in batches)
@@ -97,12 +108,22 @@ DEFAULTS = {
     "MAINTAIN_BUDGET_USD": 5.0,
     "MAINTAIN_DAILY": ["skilljail"],   # user 10-05: maintained every day, on top of the rotation
     "DISCUSS_BUDGET_USD": 2.5,
-    "DISCUSS_DAILY_USD": 40.0,     # user 10-05: push for Galaxy Brain; runs every 2 hours
-    "DISCUSS_PER_RUN": 2,         # answers per run, a run every 2 hours; every answer still has to pass the checker
-    "DISCUSS_MAX_PER_DAY": 8,     # posted answers per day; more reads as a bot to GitHub and to maintainers
-    "DISCUSS_EXTRA_REPOS": 150,    # best-ranked repos in our domains, on top of the ones we contribute to
-    "DISCUSS_MIN_ACCEPT_RATE": 0.25,  # skip repos where askers rarely mark answers
-    "DISCUSS_MAX_AGE_DAYS": 21,
+    "DISCUSS_DAILY_USD": 60.0,     # user 10-14: Galaxy Brain is priority one; runs hourly, even while the engine is paused
+    "DISCUSS_PER_RUN": 4,         # answers per run, a run every hour; every answer still has to pass the checker
+    "DISCUSS_MAX_PER_DAY": 20,    # posted answers per day (user 10-14: "as many as possible"; the checker is the real limit)
+    "DISCUSS_EXTRA_REPOS": 600,    # best-ranked repos in our domains, on top of the ones we contribute to
+    "DISCUSS_MIN_ACCEPT_RATE": 0.25,  # skip repos where askers rarely mark answers (applies to our own repos too since 10-14)
+    "DISCUSS_MAX_AGE_DAYS": 14,   # older askers rarely come back to mark anything
+    "DISCUSS_MIN_STARS": 800,     # floor for repos found by the GitHub-wide search
+    "DISCUSS_MAX_REPO_MB": 1500,  # wide-search repos bigger than this are skipped unless already cloned (ClickHouse took 30 min to fetch)
+    "DISCUSS_DAILY_TARGET": 10,   # user 10-14: aim for 10 posted answers a day (MAX_PER_DAY stays the hard cap)
+    "DISCUSS_WIDE_PAGES": 3,      # pages of 50 per wide phrase; one page a run was mostly already-seen questions by the second hour
+    "DISCUSS_TRIAGE_MODEL": "haiku",  # cheap no-tools pass that drops bug reports / feature requests / hardware questions before any clone
+    # GitHub-wide discovery (user 10-14: "find more questions"): recent unanswered Q&A anywhere, phrased like real how-to questions.
+    # First run showed "not working" / "error when" pull in bug reports the agent then declines, so the phrases are how-to only.
+    "DISCUSS_WIDE_QUERIES": ["how do I", "how can I", "is it possible to", "what is the correct way", "is there a way to",
+                             "how to configure", "which option", "does this support", "what is the difference between",
+                             "where can I find", "can I use", "what does", "recommended way", "how should I", "example of"],
     "DAILY_RANK_DEPTH": 400,      # how far down each domain ranking the picker looks (60 ran dry 10-06: 0 eligible, 355 at 400)
     "DAILY_HELPWANTED_REPOS": 4,  # user 10-06: slots per run for projects that ask for outside help (osc/helpwanted.py)
     "HELPWANTED_MIN_ISSUES": 2,   # a project must have at least this many fresh, unassigned help-wanted issues

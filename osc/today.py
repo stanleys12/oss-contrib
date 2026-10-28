@@ -10,6 +10,7 @@ import json
 import os
 import re
 import subprocess
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -188,6 +189,22 @@ def _running() -> dict:
     return {"active": True, "kind": kind, "repo": repo, "last": last, "since": LOCK.stat().st_mtime}
 
 
+_disabled_cache = {"at": 0.0, "set": set()}
+
+
+def _disabled_jobs() -> set[str]:
+    """launchd labels switched off (launchctl disable). The timetable alone made the dashboard promise runs that would
+    never fire (10-16), so each Next-up entry is checked against this. Cached 60s."""
+    if time.time() - _disabled_cache["at"] > 60:
+        try:
+            out = subprocess.run(["launchctl", "print-disabled", f"gui/{os.getuid()}"], capture_output=True, text=True, timeout=5).stdout
+            _disabled_cache["set"] = set(re.findall(r'"(com\.stanleyshen\.osc-[\w-]+)" => (?:disabled|true)', out))
+        except Exception:
+            pass
+        _disabled_cache["at"] = time.time()
+    return _disabled_cache["set"]
+
+
 def summary() -> dict:
     day = time.strftime("%Y-%m-%d")
     t0 = time.mktime(time.strptime(day, "%Y-%m-%d"))
@@ -201,15 +218,21 @@ def summary() -> dict:
     with _lock:
         opened = list(_state["opened_today"])
         polled, err, open_prs = _state["polled_at"], _state["error"], _state["open_prs"]
-    runs = [{"what": "scheduled run (scout + build + open)", "at": _next_at(h, m)} for h, m in DAILY_RUNS]
+    off = _disabled_jobs()
+    runs = [{"what": "scheduled run (scout + build + open)", "at": _next_at(h, m), "off": "com.stanleyshen.osc-daily" in off}
+            for h, m in DAILY_RUNS]
     now = time.time()
     if len(opened) < target:
         nxt = now - (now % 3600) + 5 * 60
-        runs.append({"what": f"quota hunt (keeps going until {target} PRs today)", "at": nxt if nxt > now else nxt + 3600})
+        runs.append({"what": f"quota hunt (keeps going until {target} PRs today)", "at": nxt if nxt > now else nxt + 3600,
+                     "off": "com.stanleyshen.osc-quota" in off})
     runs.sort(key=lambda r: r["at"])
     last_scan = db.kv_get("last_scan") or {}
+    from .tier1 import _is_tier1
+    t1_opened = [u for u in opened if _is_tier1((re.match(r"https?://github\.com/([^/]+/[^/]+?)(?:/|$)", u) or [None, ""])[1])]
     plan = {
         "target": target, "max": int(config.setting("DAILY_TARGET_PRS")), "opened": len(opened), "budget_spent": round(spent, 2), "budget_cap": cap,
+        "tier1": {"min": int(config.setting("TIER1_DAILY_MIN")), "opened": len(t1_opened), "repos": [u.split("github.com/")[-1].split("/pull")[0] for u in t1_opened]},
         "next": runs[:3], "running": _running(),
         "scan_due": (last_scan.get("ts", 0) + float(config.setting("DAILY_RESCAN_DAYS")) * 86400) if last_scan else None,
         "free_gb": round(os.statvfs(PROJECT).f_bavail * os.statvfs(PROJECT).f_frsize / 1e9, 1),

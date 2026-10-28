@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -83,6 +84,8 @@ def _clone(name: str) -> Path:
     d = CLONES / name
     url = f"https://github.com/stanleys12/{name}.git"
     helper = '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
+    if d.exists() and not (d / ".git").exists():     # never run reset/clean in a dir git would resolve upward
+        shutil.rmtree(d)
     if not d.exists():
         CLONES.mkdir(parents=True, exist_ok=True)
         r = _sh(["git", "-c", f"credential.helper={helper}", "clone", "-q", url, str(d)], CLONES, env=_gh_env())

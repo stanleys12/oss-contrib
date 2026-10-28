@@ -49,9 +49,14 @@ UNAVAILABLE = [
     ("Mars 2020 Contributor", "Code in the Mars 2020 mission", "no longer earnable"),
 ]
 
+# GitHub credits Pair Extraordinaire from the commit that actually LANDED, and only for co-authors it could
+# resolve to an account. So we look at mergeCommit (what a squash/rebase lands) plus the branch commits (what a
+# true merge lands), and count resolved `authors` (user != null) rather than grepping the trailer text.
 PAIR_Q = """query($q: String!, $after: String) { search(query: $q, type: ISSUE, first: 50, after: $after) {
   pageInfo { hasNextPage endCursor }
-  nodes { ... on PullRequest { url commits(first: 60) { nodes { commit { message authors(first: 6) { totalCount } } } } } } } }"""
+  nodes { ... on PullRequest { url
+    mergeCommit { parents { totalCount } authors(first: 6) { nodes { user { login } } } }
+    commits(first: 60) { nodes { commit { authors(first: 6) { nodes { user { login } } } } } } } } } }"""
 
 
 def _gh(*args: str) -> tuple[int, str]:
@@ -64,7 +69,19 @@ def _count(q: str) -> int:
     return int(out.strip()) if rc == 0 and out.strip().isdigit() else 0
 
 
+def _resolved_authors(commit: dict) -> int:
+    """How many authors of a commit GitHub resolved to a real account (primary author + resolved co-authors)."""
+    return sum(1 for a in ((commit or {}).get("authors") or {}).get("nodes") or [] if a and a.get("user"))
+
+
 def _pair(me: str) -> int:
+    """Merged PRs GitHub would credit for Pair Extraordinaire.
+
+    A PR counts only if the commit that LANDED carries a co-author GitHub resolved to an account (>= 2 resolved
+    authors). Squash/rebase lands the merge commit, so a maintainer's squash that drops the trailer correctly does
+    NOT count (puppeteer#15499). A true merge (2 parents) lands the branch commits, so any co-authored branch commit
+    counts. Trailer text alone is not enough: an email GitHub can't map to a user earns nothing.
+    """
     n, after = 0, None
     for _ in range(10):
         args = ["api", "graphql", "-f", f"query={PAIR_Q}", "-f", f"q=author:{me} is:pr is:merged"]
@@ -75,9 +92,14 @@ def _pair(me: str) -> int:
             break
         s = json.loads(out)["data"]["search"]
         for pr in s["nodes"]:
-            cs = (pr.get("commits") or {}).get("nodes") or []
-            if any(c["commit"]["authors"]["totalCount"] > 1 or "co-authored-by:" in c["commit"]["message"].lower() for c in cs):
-                n += 1
+            if not pr:
+                continue
+            mc = pr.get("mergeCommit") or {}
+            if ((mc.get("parents") or {}).get("totalCount") or 1) == 2:      # true merge: branch commits landed
+                ok = any(_resolved_authors(c.get("commit")) >= 2 for c in ((pr.get("commits") or {}).get("nodes") or []))
+            else:                                                            # squash/rebase: the merge commit landed
+                ok = _resolved_authors(mc) >= 2
+            n += ok
         if not s["pageInfo"]["hasNextPage"]:
             break
         after = s["pageInfo"]["endCursor"]
@@ -127,6 +149,9 @@ def compute() -> dict:
         if tiers and n is not None:
             level = sum(1 for t in tiers if n >= t)
             b["tier"] = TIER_NAMES[level - 1] if level else None
+            # the count is OUR tally of what qualifies; GitHub assigns the real tier on its own batched schedule
+            # (observed ~1 week behind), so the tier shown here is an estimate, not GitHub's verdict
+            b["estimated"] = True
             b["earned"] = b["earned"] or level > 0
             b["next"] = tiers[level] if level < len(tiers) else None
             b["next_name"] = (TIER_NAMES[level] or "badge") if level < len(tiers) else None
@@ -135,8 +160,8 @@ def compute() -> dict:
         out.append(b)
     notes = {
         "Pull Shark": f"{open_prs} PRs open upstream; every merge counts. The responder answers reviews to get them merged.",
-        "Pair Extraordinaire": "Counts merged PRs whose commits carry a co-author (the Claude line, or a maintainer's commit).",
-        "Galaxy Brain": "Answers post 3x a day in repos where askers mark answers; follow-ups and one 'mark as answer' note per thread.",
+        "Pair Extraordinaire": "Merged PRs whose LANDED commit has a co-author GitHub resolved to an account — what GitHub actually credits (a maintainer's squash can drop the trailer). GitHub recomputes tiers on its own schedule, ~1 week behind; the real tier is on your profile badge.",
+        "Galaxy Brain": "PRIORITY ONE (10-14). Hourly, even while the engine is paused: finds unanswered Q&A in known repos plus a GitHub-wide search, answers up to 20/day (checker-gated), replies to follow-ups, and asks once for 'mark as answer' when the asker says it helped.",
         "Starstruck": "Needs people to find SkillJail: a Show HN or Reddit post from you.",
         "Public Sponsor": "A $1 one-time sponsorship from you.",
     }

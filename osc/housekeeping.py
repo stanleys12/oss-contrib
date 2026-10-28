@@ -97,13 +97,38 @@ def _free_gb(path: Path = PROJECT) -> float:
     return st.f_bavail * st.f_frsize / 1e9
 
 
+def _go_build_active() -> bool:
+    """True if a go build/test is running, so Go caches must not be pruned out from under it.
+    Biased toward True on any doubt (a missed prune is retried next pass; a wrong wipe breaks a build)."""
+    try:
+        r = subprocess.run(
+            ["pgrep", "-f", r"go (build|test)|pkg/tool/[^ /]+/(compile|link|asm)|/go-build[0-9]"],
+            capture_output=True, text=True, timeout=10)
+        return bool(r.stdout.strip())
+    except Exception:
+        return True
+
+
 def _rm(p: Path, dry: bool, why: str, freed: list[int]) -> None:
     if not _inside_project(p) or not p.exists():
         return
     mb = _du_mb(p)
     log.info(STAGE, f"{'would remove' if dry else 'removing'} {p.relative_to(PROJECT)} ({mb} MB): {why}")
     if not dry:
-        shutil.rmtree(p, ignore_errors=True)
+        # Go's module cache is written read-only; a plain rmtree(ignore_errors=True) silently
+        # leaves those files behind and "frees" nothing. On a permission error, chmod u+w and retry.
+        def _force(func, path, _exc):
+            try:
+                os.chmod(path, 0o700)
+                func(path)
+            except Exception:
+                pass
+        try:
+            shutil.rmtree(p, onexc=_force)            # Python 3.12+
+        except TypeError:
+            shutil.rmtree(p, onerror=lambda f, pth, exc: _force(f, pth, exc))
+        except Exception:
+            shutil.rmtree(p, ignore_errors=True)
         for k in [k for k in _DU_CACHE if k == str(p) or str(p).startswith(k + "/") or k.startswith(str(p) + "/")]:
             _DU_CACHE.pop(k, None)
     freed.append(mb)
@@ -193,6 +218,16 @@ def cleanup(dry_run: bool = False, max_workspace_gb: float | None = None,
         p = CACHE / sub
         if p.exists() and _du_mb(p) > 2048:
             _rm(p, dry_run, f"{sub} cache over 2 GB", freed)
+    # Go caches balloon fastest (k8s/toolhive/cilium pull multi-GB module trees) and routine cleanup
+    # used to skip them, so they grew unbounded (10+ GB seen). Prune when over cap, but NEVER while a
+    # go build/test is running or we would corrupt an in-flight contribution; go re-creates them on demand.
+    if _go_build_active():
+        log.info(STAGE, "go build/test active; leaving go/gomod caches alone this pass")
+    else:
+        for sub in ("gomod", "go"):
+            p = CACHE / sub
+            if p.exists() and _du_mb(p) > 3072:
+                _rm(p, dry_run, f"{sub} (Go cache) over 3 GB, rebuildable", freed)
 
     summary = {"freed_mb": sum(freed), "workspace_mb": _du_mb(WORKSPACE), "cache_mb": _du_mb(CACHE) if CACHE.exists() else 0,
                "free_gb": round(_free_gb(), 1), "dry_run": dry_run,
@@ -245,7 +280,13 @@ def park(d: Path) -> bool:
     branches = {b: sha for b, sha in (l.split() for l in r.stdout.splitlines() if l.strip()) if b != default}
     dest = PARKED / d.name
     dest.mkdir(parents=True, exist_ok=True)
-    meta = {"repo": d.name.replace("__", "/", 1), "default": default, "branches": branches, "parked_at": time.time()}
+    # tips already contained in upstream history need no bundle: they come back from origin on restore. Requiring
+    # them inside the bundle made every such clone unparkable (10-19: 1,073 "missing a branch tip", disk at 1 GB).
+    upstream = {b: sha for b, sha in branches.items()
+                if _git(d, "merge-base", "--is-ancestor", sha, f"origin/{default}").returncode == 0}
+    branches = {b: sha for b, sha in branches.items() if b not in upstream}
+    meta = {"repo": d.name.replace("__", "/", 1), "default": default, "branches": branches,
+            "upstream_branches": upstream, "parked_at": time.time()}
     if branches:
         bundle = dest / "branches.bundle"
         tmp = dest / "branches.bundle.tmp"
@@ -295,6 +336,12 @@ def restore(full_name: str) -> bool:
         got = _git(d, "for-each-ref", "--format=%(objectname)", "refs/heads").stdout
         if not all(sha in got for sha in meta["branches"].values()):
             log.error(STAGE, f"restored {full_name} but a branch tip is missing; bundle kept at {bundle}")
+            return False
+    for b, sha in (meta.get("upstream_branches") or {}).items():   # tips that live in upstream history
+        if _git(d, "cat-file", "-e", f"{sha}^{{commit}}").returncode != 0:
+            _git(d, "fetch", "-q", "--depth", "50", "origin", sha, timeout=1800)
+        if _git(d, "branch", "-f", b, sha).returncode != 0:
+            log.error(STAGE, f"restored {full_name} but could not recreate upstream branch {b}; park record kept at {dest}")
             return False
     shutil.rmtree(dest, ignore_errors=True)
     log.ok(STAGE, f"restored {full_name}")

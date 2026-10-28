@@ -191,6 +191,12 @@ def build_opportunity(opp_id: str, model: str | None = None, reviewer_model: str
     if not opp:
         raise RuntimeError(f"unknown opportunity {opp_id}")
     opp = db.parse_json_fields(opp, ["evidence", "related_issues", "related_prs", "raw"])
+    from .daily import denied, blocked
+    if denied(opp["repo"]):
+        raise RuntimeError(f"{opp['repo']} is on the never-touch list")
+    if blocked(opp["repo"]):
+        from .prestige import why
+        raise RuntimeError(f"{opp['repo']} is not a famous / big-tech / AI-lab repo ({why(opp['repo'])[1]})")
     repo = db.parse_json_fields(db.row("SELECT * FROM repos WHERE full_name=?", (opp["repo"],)), ["raw"])
     if (repo.get("raw") or {}).get("ai_prohibited"):
         raise RuntimeError(f"{opp['repo']} forbids AI-written PRs: {repo['raw']['ai_prohibited']}")
@@ -221,7 +227,8 @@ def build_opportunity(opp_id: str, model: str | None = None, reviewer_model: str
             total_cost += cost
             # If the builder left uncommitted work, commit it so the diff is captured.
             if _stage_leftovers(path):
-                _run(["git", "commit", "-q", "-m", build.get("pr_title") or opp["title"]], cwd=path)
+                _run(["git", "commit", "-q", *(["-s"] if repo.get("dco_required") else []),
+                      "-m", build.get("pr_title") or opp["title"]], cwd=path)
             head_sha = _git(path, "rev-parse", "HEAD").strip()
             diff = _git(path, "diff", f"{base_sha}...{head_sha}") if head_sha != base_sha else ""
             stats = _diff_stats(diff)
@@ -421,7 +428,8 @@ def revise_change(cid: str, model: str | None = None) -> dict:
     try:
         build, bcost = run_builder(opp, repo, path, out, c["branch"], feedback, model)
         if _stage_leftovers(path):
-            _run(["git", "commit", "-q", "-m", build.get("pr_title") or c["pr_title"] or opp["title"]], cwd=path)
+            _run(["git", "commit", "-q", *(["-s"] if repo.get("dco_required") else []),
+                  "-m", build.get("pr_title") or c["pr_title"] or opp["title"]], cwd=path)
         head = _git(path, "rev-parse", "HEAD").strip(); diff = _git(path, "diff", f"{c['base_sha']}...{head}")
         pr_title = build.get("pr_title") or c["pr_title"]; pr_body = build.get("pr_body") or c["pr_body"]
         q2 = lint_change(path, c["base_sha"], head, pr_title or "", pr_body or "", ai_policy=str((repo.get("raw") or {}).get("ai_policy") or ""))

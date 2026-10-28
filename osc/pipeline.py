@@ -38,7 +38,8 @@ def pick_unanalyzed(n: int, domain: str | None = None) -> list[str]:
     cands = rank(limit=200, domain=domain)
     out = []
     for r in cands:
-        if r["status"] in ("candidate", "selected", "error") and not r.get("archived"):
+        from .daily import blocked
+        if r["status"] in ("candidate", "selected", "error") and not r.get("archived") and not blocked(r["full_name"]):
             out.append(r["full_name"])
         if len(out) >= n:
             break
@@ -111,21 +112,32 @@ class Worker(threading.Thread):
         for j in db.rows("SELECT id FROM jobs WHERE status='running'"):
             db.update("jobs", "id", j["id"], {"status": "failed", "error": "worker restarted", "finished_at": time.time()})
         while not self.stop_flag:
-            job = db.row("SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT 1")
-            if not job:
-                time.sleep(2)
-                continue
-            self.current = job["id"]
-            db.update("jobs", "id", job["id"], {"status": "running", "started_at": time.time()})
-            log.set_job(job["id"])
-            log.info("queue", f"job #{job['id']} started: {job['kind']} {job['target'] or ''}")
             try:
-                result = run_job(job)
-                db.update("jobs", "id", job["id"], {"status": "done", "finished_at": time.time(), "result": json.dumps(result, default=str)[:20000]})
-                log.ok("queue", f"job #{job['id']} done")
-            except Exception as e:
-                db.update("jobs", "id", job["id"], {"status": "failed", "finished_at": time.time(), "error": (str(e) + "\n" + traceback.format_exc())[-3000:]})
-                log.error("queue", f"job #{job['id']} failed: {e}")
-            finally:
-                log.set_job(None)
-                self.current = None
+                self._tick()
+            except Exception as e:        # never let a transient error (sqlite I/O, slow ps) kill the worker
+                log.error("queue", f"worker loop error (continuing): {e}")
+                time.sleep(10)
+
+    def _tick(self):
+        from .pause import is_paused
+        if is_paused():               # user hit "Pause builds": leave the queue alone until resumed
+            time.sleep(5)
+            return
+        job = db.row("SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT 1")
+        if not job:
+            time.sleep(2)
+            return
+        self.current = job["id"]
+        db.update("jobs", "id", job["id"], {"status": "running", "started_at": time.time()})
+        log.set_job(job["id"])
+        log.info("queue", f"job #{job['id']} started: {job['kind']} {job['target'] or ''}")
+        try:
+            result = run_job(job)
+            db.update("jobs", "id", job["id"], {"status": "done", "finished_at": time.time(), "result": json.dumps(result, default=str)[:20000]})
+            log.ok("queue", f"job #{job['id']} done")
+        except Exception as e:
+            db.update("jobs", "id", job["id"], {"status": "failed", "finished_at": time.time(), "error": (str(e) + "\n" + traceback.format_exc())[-3000:]})
+            log.error("queue", f"job #{job['id']} failed: {e}")
+        finally:
+            log.set_job(None)
+            self.current = None

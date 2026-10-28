@@ -7,9 +7,29 @@
 <link rel="stylesheet" href="/ui/style.css">
 </head>
 <body>
+<div id="galaxy-bar" title="Galaxy Brain: an asker or maintainer has to mark one of our Discussions answers as the answer. Two of those earn the badge.">
+  <span class="gb-title">🧠 Galaxy Brain <b id="gb-score">…</b></span>
+  <span class="gb-stat"><b id="gb-answers">–</b> answers given <small id="gb-today"></small></span>
+  <span class="gb-stat"><b id="gb-replied">–</b> askers replied</span>
+  <span class="gb-stat"><b id="gb-nudged">–</b> nudged to mark</span>
+  <span class="gb-stat"><b id="gb-accepted">–</b> marked as answer</span>
+  <span class="gb-stat dim"><b id="gb-other">–</b> answered by someone else</span>
+  <span class="gb-right"><small id="gb-checked" class="dim"></small> <button class="sm" id="gb-refresh">check GitHub</button> <button class="sm" id="gb-toggle">details</button></span>
+</div>
+<div id="galaxy-detail" style="display:none"></div>
 <div id="app">
   <aside id="nav">
     <div class="brand"><span class="dot"></span> osc <small>contribution engine</small></div>
+    <button id="ship-btn" title="Land real, test-gated, merged PRs on skilljail & skill-scanner — up to 50/day" style="display:block;width:100%;margin:10px 0 2px;padding:10px 12px;border:0;border-radius:8px;cursor:pointer;font-weight:700;font-size:14px;color:#fff;background:linear-gradient(135deg,#6e7fea,#9b5de5);box-shadow:0 2px 10px rgba(110,127,234,.4)">🚀 Ship PRs</button>
+    <div id="ship-status" class="small dim" style="margin:2px 0 8px;text-align:center"></div>
+    <div class="pauserow" title="Stops every build, agent and scheduled run so the Mac is quiet and can sleep. Click again to resume.">
+      <button id="pause-btn">⏸ Pause builds</button>
+      <select id="pause-for" title="auto-resume after">
+        <option value="1">1h</option><option value="2">2h</option><option value="4" selected>4h</option>
+        <option value="8">8h</option><option value="12">12h</option><option value="">∞</option>
+      </select>
+    </div>
+    <div id="pause-status" class="small dim" style="margin:2px 0 8px;text-align:center"></div>
     <a href="#/overview" data-view="overview">Overview</a>
     <a href="#/repos" data-view="repos">Repos</a>
     <a href="#/opps" data-view="opps">Opportunities</a>
@@ -25,6 +45,6 @@
   <main id="main"></main>
   <div id="toast"></div>
 </div>
-<script src="/ui/app.js"></script>
+<script src="/ui/app.js?v=8"></script>
 </body>
 </html>

@@ -20,7 +20,7 @@ import time
 import traceback
 
 from . import config, db, log
-from .daily import DENY, LOCK, PROJECT, _pid_alive, _not_openable, build, candidates, needs_gpu, pick_repos, scout, send_digest
+from .daily import DENY, blocked, LOCK, PROJECT, _pid_alive, _not_openable, build, candidates, needs_gpu, pick_repos, scout, send_digest
 from .housekeeping import apply_isolation, cleanup
 
 STAGE = "quota"
@@ -67,7 +67,7 @@ def salvage(day: str, limit: int = 3) -> str | None:
             break
         repo = db.row("SELECT * FROM repos WHERE full_name=?", (c["repo"],)) or {}
         from .backoff import is_backed_off
-        if c["repo"] in DENY or is_backed_off(c["repo"]) or needs_gpu(repo) or _not_openable({"repo": c["repo"]}) or int(c.get("review_round") or 0) >= 5:
+        if blocked(c["repo"]) or is_backed_off(c["repo"]) or needs_gpu(repo) or _not_openable({"repo": c["repo"]}) or int(c.get("review_round") or 0) >= 5:
             continue
         note = c.get("status_note") or ""
         if "HOLD" in note or "BLOCKED" in note or "too small" in note:
