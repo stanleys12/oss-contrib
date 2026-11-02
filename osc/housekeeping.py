@@ -397,8 +397,21 @@ def ensure_space(need_gb: float, keep: set[str] | None = None) -> bool:
             return True
     day = time.strftime("%Y-%m-%d")
     log.error(STAGE, f"still only {_free_gb():.1f} GB free after reclaiming {sum(freed)} MB inside the project")
-    if day not in _ALERTED:
+    from .pause import is_paused
+    if is_paused():
+        return False          # user 11-01: no alert mail while the engine is paused (nothing is building anyway)
+    # once a day, remembered on disk: the guard is a fresh process every 30 min, so an in-memory set re-alerted each run
+    mark = config.DATA_DIR / "lowdisk_alerted.txt"
+    try:
+        last = mark.read_text().strip()
+    except Exception:
+        last = ""
+    if day != last and day not in _ALERTED:
         _ALERTED.add(day)
+        try:
+            mark.write_text(day)
+        except Exception:
+            pass
         try:
             from .daily import send_digest
             send_digest(f"[oss-contrib] low disk: {_free_gb():.0f} GB free",
