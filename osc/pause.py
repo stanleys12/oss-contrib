@@ -11,7 +11,11 @@ claude / builds / tests) and the dashboard worker's live agent children. Nothing
 processes are found by their ``-m osc.<module>`` command line or by descent from one, never by a bare ``claude``
 pattern (other apps on this Mac run ``claude -p`` too).
 
-A pause carries an optional auto-resume time so a forgotten pause can't idle the engine for days.
+User 11-01: a pause must make the engine feel like it isn't installed. So pausing ALSO unloads and disables every
+com.stanleyshen.osc-* launchd job (dashboard included, so nothing is scheduled, nothing survives a reboot) and kills
+every engine process (discuss and the disk guard too). Resuming re-enables and reloads them:
+    ~/oss-contrib/scripts/resume.sh      (or: python -m osc.pause --resume)
+There is no timed auto-resume any more: with nothing running, nothing could perform it.
 """
 from __future__ import annotations
 
@@ -62,15 +66,61 @@ def is_paused() -> bool:
 
 
 def pause(hours: float | None = None, reason: str = "paused from the dashboard", stop_running: bool = True) -> dict:
-    now = time.time()
-    FLAG.write_text(json.dumps({"since": now, "until": (now + hours * 3600) if hours else None, "reason": reason}, indent=2))
-    stopped = _stop_running() if stop_running else []
-    return {**status(), "stopped": stopped}
+    """Full stop. `hours` is accepted for old callers and ignored (no process is left to auto-resume)."""
+    FLAG.write_text(json.dumps({"since": time.time(), "until": None, "reason": reason}, indent=2))
+    jobs = _launchd_off()
+    stopped = _stop_running(everything=True)
+    return {**status(), "stopped": stopped, "jobs_unloaded": jobs,
+            "resume_with": str(config.ROOT / "scripts" / "resume.sh")}
 
 
 def resume() -> dict:
     FLAG.unlink(missing_ok=True)
-    return status()
+    jobs = _launchd_on()
+    return {**status(), "jobs_loaded": jobs}
+
+
+# ---------------------------------------------------------------------------------------------
+# launchd: every com.stanleyshen.osc-* agent
+# ---------------------------------------------------------------------------------------------
+AGENTS = Path.home() / "Library" / "LaunchAgents"
+DASHBOARD = "com.stanleyshen.osc-dashboard"
+
+
+def _plists() -> list[Path]:
+    return sorted(AGENTS.glob("com.stanleyshen.osc-*.plist"))
+
+
+def _lc(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["launchctl", *args], capture_output=True, text=True, timeout=20)
+
+
+def _launchd_off() -> list[str]:
+    dom = f"gui/{os.getuid()}"
+    done = []
+    for p in _plists():
+        label = p.stem
+        _lc("disable", f"{dom}/{label}")          # stays off across logins/reboots
+        if label == DASHBOARD:
+            continue                              # unloaded last, below, so a dashboard click still gets its reply
+        _lc("bootout", f"{dom}/{label}")
+        done.append(label)
+    # the dashboard may be the process running this code: unload it from a detached shell after we have answered
+    subprocess.Popen(["/bin/sh", "-c", f"sleep 2; launchctl bootout {dom}/{DASHBOARD}"],
+                     start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return done + [DASHBOARD]
+
+
+def _launchd_on() -> list[str]:
+    dom = f"gui/{os.getuid()}"
+    done = []
+    for p in _plists():
+        label = p.stem
+        _lc("enable", f"{dom}/{label}")
+        _lc("bootstrap", dom, str(p))              # errors if already loaded; the check below is what counts
+        if _lc("print", f"{dom}/{label}").returncode == 0:
+            done.append(label)
+    return done
 
 
 # ---------------------------------------------------------------------------------------------
@@ -95,7 +145,7 @@ def _descendants(roots: set[int], rows: list[tuple[int, int, str]]) -> set[int]:
     return found
 
 
-def _engine_pids(rows: list[tuple[int, int, str]] | None = None) -> set[int]:
+def _engine_pids(rows: list[tuple[int, int, str]] | None = None, everything: bool = False) -> set[int]:
     """Everything heavy that belongs to this engine: scheduled-run trees (including their caffeinate parent) and
     the dashboard server's children (its worker's agents / tests) — but never the server itself or this process."""
     rows = rows or _ps()
@@ -107,7 +157,7 @@ def _engine_pids(rows: list[tuple[int, int, str]] | None = None) -> set[int]:
             continue
         if "osc.py serve" in cmd or "-m osc.server" in cmd or "uvicorn" in cmd:
             server_pids.add(pid)
-        elif any(f"-m osc.{m}" in cmd for m in HEAVY_MODULES):
+        elif any(f"-m osc.{m}" in cmd for m in HEAVY_MODULES) or (everything and ("-m osc." in cmd or "/oss-contrib/scripts/" in cmd)):
             heavy_roots.add(pid)
     parents = {pid: (ppid, cmd) for pid, ppid, cmd in rows}
     for pid in list(heavy_roots):          # the `caffeinate -i -s python -m osc.X` wrapper keeps the Mac awake
@@ -129,9 +179,10 @@ def _alive(pid: int) -> bool:
         return True
 
 
-def _stop_running() -> list[str]:
+def _stop_running(everything: bool = False) -> list[str]:
+    """Kill engine processes. The dashboard server itself is left to its launchd bootout (see _launchd_off)."""
     rows = _ps()
-    pids = _engine_pids(rows)
+    pids = _engine_pids(rows, everything)
     names = {pid: cmd for pid, _, cmd in rows}
     for pid in pids:
         try:

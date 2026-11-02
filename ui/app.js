@@ -366,21 +366,24 @@ async function shipPoll() {
 
 /* ---------------- pause switch (quiet Mac: stops builds, agents and scheduled runs) ---------------- */
 function renderPause(p) {
-  const btn = $('#pause-btn'), sel = $('#pause-for'), el = $('#pause-status'); if (!btn) return;
+  const btn = $('#pause-btn'), el = $('#pause-status'); if (!btn) return;
   if (p && p.paused) {
-    btn.textContent = '▶ Resume builds'; btn.classList.add('paused'); sel.style.display = 'none';
-    const until = p.until ? new Date(p.until * 1000) : null;
-    const when = until ? (until.toDateString() === new Date().toDateString() ? until.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : fmtT(p.until)) : null;
-    el.textContent = (when ? `paused · auto-resumes ${when}` : 'paused until you resume') + (p.running ? ` · ${p.running} still winding down` : '');
-  } else { btn.textContent = '⏸ Pause builds'; btn.classList.remove('paused'); sel.style.display = ''; el.textContent = ''; }
+    btn.textContent = '▶ Resume'; btn.classList.add('paused');
+    el.textContent = 'paused · resume: ~/oss-contrib/scripts/resume.sh';
+  } else { btn.textContent = '⏸ Pause everything'; btn.classList.remove('paused'); el.textContent = ''; }
 }
 async function togglePause() {
   const btn = $('#pause-btn'); if (!btn) return; btn.disabled = true;
   try {
     if (overview && overview.pause && overview.pause.paused) { await post('/resume'); toast('resumed — scheduled runs pick up on their next tick'); }
     else {
-      const h = parseFloat($('#pause-for').value); const r = await post('/pause', { hours: h || null });
-      const n = (r.stopped || []).length; toast(`paused · stopped ${n} running process${n === 1 ? '' : 'es'}`);
+      if (!confirm('Pause everything? Every engine process stops and this dashboard shuts down too.\n\nTo resume later, run in Terminal:\n~/oss-contrib/scripts/resume.sh')) { btn.disabled = false; return; }
+      const r = await post('/pause', {});
+      const n = (r.stopped || []).length;
+      document.body.innerHTML = `<div style="font:15px system-ui;max-width:520px;margin:15vh auto;text-align:center;line-height:1.6">
+        <h2>Engine paused</h2><p>Stopped ${n} process${n === 1 ? '' : 'es'} and unloaded every scheduled job. This dashboard is shutting down too.</p>
+        <p>To resume, run in Terminal:<br><code>~/oss-contrib/scripts/resume.sh</code></p></div>`;
+      return;
     }
   } catch (e) { toast('pause failed: ' + e.message); }
   btn.disabled = false; await refreshOverview();

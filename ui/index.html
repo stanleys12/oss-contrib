@@ -22,12 +22,8 @@
     <div class="brand"><span class="dot"></span> osc <small>contribution engine</small></div>
     <button id="ship-btn" title="Land real, test-gated, merged PRs on skilljail & skill-scanner — up to 50/day" style="display:block;width:100%;margin:10px 0 2px;padding:10px 12px;border:0;border-radius:8px;cursor:pointer;font-weight:700;font-size:14px;color:#fff;background:linear-gradient(135deg,#6e7fea,#9b5de5);box-shadow:0 2px 10px rgba(110,127,234,.4)">🚀 Ship PRs</button>
     <div id="ship-status" class="small dim" style="margin:2px 0 8px;text-align:center"></div>
-    <div class="pauserow" title="Stops every build, agent and scheduled run so the Mac is quiet and can sleep. Click again to resume.">
-      <button id="pause-btn">⏸ Pause builds</button>
-      <select id="pause-for" title="auto-resume after">
-        <option value="1">1h</option><option value="2">2h</option><option value="4" selected>4h</option>
-        <option value="8">8h</option><option value="12">12h</option><option value="">∞</option>
-      </select>
+    <div class="pauserow" title="Kills every engine process and unloads every scheduled job, this dashboard included. Resume from Terminal: ~/oss-contrib/scripts/resume.sh">
+      <button id="pause-btn">⏸ Pause everything</button>
     </div>
     <div id="pause-status" class="small dim" style="margin:2px 0 8px;text-align:center"></div>
     <a href="#/overview" data-view="overview">Overview</a>
@@ -45,6 +41,6 @@
   <main id="main"></main>
   <div id="toast"></div>
 </div>
-<script src="/ui/app.js?v=8"></script>
+<script src="/ui/app.js?v=9"></script>
 </body>
 </html>
