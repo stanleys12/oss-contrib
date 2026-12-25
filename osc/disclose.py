@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 from . import config, db, log
-from .claude_runner import extract_json, run_claude
+from .claude_runner import run_claude
 from .daily import PROJECT, send_digest
 
 STAGE = "disclose"
@@ -85,7 +85,7 @@ def classify(cid: str) -> dict:
     res = run_claude(p, config.ROOT, model=config.setting("DISCLOSE_MODEL"), max_turns=30, stage=STAGE, repo=c["repo"],
                      json_schema=SCHEMA, max_budget_usd=float(config.setting("DISCLOSE_BUDGET_USD")), timeout_s=1200,
                      allowed_tools=["Bash(gh api:*)", "Bash(gh search:*)", "Bash(gh issue:*)", "WebFetch", "WebSearch"])
-    d = res.structured if isinstance(res.structured, dict) else extract_json(res.text) or {"decision": "unsure", "reason": "no answer"}
+    d = res.structured or {"decision": "unsure", "reason": "no answer"}
     d["cost"] = res.cost_usd
     return d
 

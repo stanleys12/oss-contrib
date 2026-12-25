@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 from . import config, log
-from .claude_runner import extract_json, run_claude
+from .claude_runner import run_claude
 from .daily import PROJECT, send_digest
 
 STAGE = "maintain"
@@ -160,7 +160,7 @@ def run(dry: bool = False, only: str | None = None) -> dict:
                                            "Bash(gh:*)", "Read(**/.env)", "Edit(**/.env)", "Write(**/.env)"],
                          timeout_s=3600, append_system_prompt="Never push, never touch .env files or secrets, never modify files outside this directory.")
         rec["cost"] = round(res.cost_usd, 2)
-        a = res.structured if isinstance(res.structured, dict) else extract_json(res.text) or {}
+        a = res.structured or {}
         rec["summary"], rec["area"] = a.get("summary", res.error[:300]), a.get("area", "")
         rec["focus"] = order[0]
         st.setdefault("areas", {}).setdefault(name, {}).setdefault(order[0], 0)

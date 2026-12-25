@@ -36,7 +36,7 @@ from pathlib import Path
 
 from . import config, db, log
 from .analyzer import ensure_clone, osc_dir
-from .claude_runner import extract_json, run_claude
+from .claude_runner import run_claude
 from .contributor import _contrib_text, _git, _retry_transient
 from .daily import PROJECT, _pid_alive, send_digest
 from .housekeeping import _free_gb, apply_isolation
@@ -397,7 +397,7 @@ def _run_agent(c: dict, repo: dict, pr: dict, me: str, items: list[dict], path: 
         p += ("\n\n## Your previous attempt was blocked by the checker\nYour commits from that attempt are still on the branch. Fix exactly these "
               "problems (new commits on top are fine), then answer again with the full JSON:\n" + feedback)
     res = _retry_transient(lambda: _agent_call(p, path, c["repo"], trailer, out / f"respond_{stamp}.jsonl"), "responder", c["repo"])
-    data = res.structured if isinstance(res.structured, dict) else extract_json(res.text)
+    data = res.structured
     if not isinstance(data, dict) or "action" not in data:
         raise RuntimeError(f"responder produced no answer: {res.error[:200] or res.text[-200:]}")
     data.setdefault("replies", [])
@@ -439,7 +439,7 @@ def _verify(c: dict, pr: dict, items: list[dict], data: dict, work: dict, path: 
                        "Bash(gh pr view:*)", "Bash(gh pr checks:*)", "Bash(gh pr list:*)", "Bash(gh run view:*)", "Bash(gh issue view:*)",
                        "Bash(python:*)", "Bash(python3:*)", "Bash(pytest:*)", "Bash(.venv/bin/*)", "Bash(npm test:*)", "Bash(npx:*)",
                        "Bash(cargo test:*)", "Bash(go test:*)", "Bash(cat:*)", "Bash(ls:*)", "Bash(grep:*)", "Bash(rg:*)"])
-    v = res.structured if isinstance(res.structured, dict) else extract_json(res.text)
+    v = res.structured
     if not isinstance(v, dict) or v.get("verdict") not in ("ok", "fix", "block"):
         v = {"verdict": "block", "problems": [f"checker gave no verdict: {res.error[:200]}"]}
     return v, res.cost_usd

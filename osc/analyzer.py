@@ -18,7 +18,8 @@ from collections import Counter
 from pathlib import Path
 
 from . import config, db, log
-from .claude_runner import extract_json, run_claude
+from .claude_runner import run_claude
+from . import contracts
 from .gh import GitHub, repo_issues, repo_open_prs
 from .schemas import OPPORTUNITIES_SCHEMA
 
@@ -247,12 +248,7 @@ def run_scout(full_name: str, repo_row: dict, path: Path, out_dir: Path, model: 
                        "Bash(npm test:*)", "Bash(npx:*)", f"Write({out_dir}/*)"],
         max_budget_usd=float(config.setting("SCOUT_BUDGET_USD")), transcript_path=out_dir / "scout.jsonl", timeout_s=int(config.setting("SCOUT_TIMEOUT_S")),
     )
-    data = res.structured if isinstance(res.structured, dict) else None
-    if not data:
-        try:
-            data = json.loads((out_dir / "opportunities.json").read_text())
-        except Exception:
-            data = extract_json(res.text)
+    data = res.structured or contracts.load_file(out_dir / "opportunities.json", OPPORTUNITIES_SCHEMA)
     if not isinstance(data, dict) or "opportunities" not in data:
         raise RuntimeError(f"scout produced no parseable opportunities (err={res.error[:200]})")
     data["_cost_usd"] = res.cost_usd

@@ -28,7 +28,7 @@ from pathlib import Path
 
 from . import config, db, log
 from .analyzer import ensure_clone, osc_dir
-from .claude_runner import extract_json, run_claude
+from .claude_runner import run_claude
 from .daily import DENY, blocked, PROJECT, needs_gpu, send_digest
 from .disclose import pvr_enabled
 from .housekeeping import apply_isolation
@@ -129,7 +129,7 @@ def scan(repo: str) -> dict:
                      append_system_prompt="Defensive security research. Set up and attack your OWN local instance (install deps, build, run it here). "
                                           "Never connect to, scan, or attack any live, production, or third-party system you do not own. No weaponized "
                                           "exploits. Never push or open anything on GitHub. Reset throwaway test files when done.")
-    a = res.structured if isinstance(res.structured, dict) else extract_json(res.text) or {"found": False, "reason": "no answer"}
+    a = res.structured or {"found": False, "reason": "no answer"}
     a["cost"] = res.cost_usd
     # discard any throwaway test files the agent left
     subprocess.run(["git", "checkout", "-q", "--", "."], cwd=str(path), capture_output=True)
@@ -154,7 +154,7 @@ def scan(repo: str) -> dict:
     a["cost"] += vr.cost_usd
     subprocess.run(["git", "checkout", "-q", "--", "."], cwd=str(path), capture_output=True)
     subprocess.run(["git", "clean", "-fdq", "-e", ".venv", "-e", "node_modules"], cwd=str(path), capture_output=True)
-    v = vr.structured if isinstance(vr.structured, dict) else extract_json(vr.text) or {"verdict": "reject", "problems": ["no verdict"]}
+    v = vr.structured or {"verdict": "reject", "problems": ["no verdict"]}
     if v["verdict"] == "reject":
         log.info(STAGE, f"{repo}: finding rejected by verifier: {v.get('problems')}", repo=repo)
         return {"repo": repo, "found": False, "rejected": v.get("problems"), "cost": a["cost"]}

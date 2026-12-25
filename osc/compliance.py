@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import config, db, log
 from .analyzer import live_path, workspace_path, assert_workspace_free, _default_branch, osc_dir, _run
-from .claude_runner import run_claude, extract_json
+from .claude_runner import run_claude
 from .contributor import _git
 from .quality import lint_change
 from .schemas import COMPLIANCE_SCHEMA
@@ -214,7 +214,7 @@ def run_agent(c: dict, repo: dict, path: Path, out: Path) -> tuple[dict, float]:
                          allowed_tools=["Read", "Grep", "Glob", "LS", "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)", "Bash(git grep:*)", "Bash(gh pr:*)",
                                         "Bash(gh issue:*)", "Bash(gh api:*)", "Bash(gh search:*)", "Bash(cat:*)", "Bash(ls:*)", "Bash(grep:*)", "Bash(rg:*)", "Bash(head:*)", "Bash(sed -n:*)"],
                          max_budget_usd=float(config.setting("COMPLIANCE_BUDGET_USD")), transcript_path=out / "compliance.jsonl", timeout_s=2400)
-        data = res.structured if isinstance(res.structured, dict) else extract_json(res.text)
+        data = res.structured
         if not isinstance(data, dict) or "items" not in data:
             data = {"items": [], "blockers": [f"compliance agent failed: {res.error[:200]}"], "merge_likelihood": 0, "live_changes": "", "summary": "agent failed"}
         return data, res.cost_usd

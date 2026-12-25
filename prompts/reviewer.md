@@ -7,8 +7,11 @@ You are a demanding maintainer of `__REPO__` reviewing a proposed pull request b
 
 **Why**: __WHY__
 
-**Tests they ran**:
+**Tests they say they ran** (the builder's own claim):
 __TESTS_RUN__
+
+**What the engine verified itself** (from git, and by re-running the builder's test commands outside the builder's control; where this disagrees with the claim above, this wins):
+__VERIFICATION__
 
 **Stated limitations**: __LIMITATIONS__
 

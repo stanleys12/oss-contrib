@@ -16,9 +16,10 @@ from pathlib import Path
 
 from . import config, db, log
 from .analyzer import assert_workspace_free, ensure_clone, live_path, osc_dir, workspace_path, _default_branch, _run
-from .claude_runner import extract_json, run_claude
+from .claude_runner import run_claude
+from . import contracts
 from .quality import format_findings, lint_change
-from .schemas import BUILD_SCHEMA, REVIEW_SCHEMA
+from .schemas import BUILD_SCHEMA, OPPORTUNITIES_SCHEMA, REVIEW_SCHEMA
 
 STAGE = "build"
 
@@ -97,37 +98,31 @@ def _test_hint(path: Path) -> str:
 
 
 def run_builder(opp: dict, repo: dict, path: Path, out: Path, branch: str, feedback: str | None, model: str) -> tuple[dict, float]:
-    p = (config.PROMPTS_DIR / "builder.md").read_text()
     fb = ""
     if feedback:
         fb = ("## Reviewer feedback from the previous round (address every required fix)\n" + feedback)
-    p = (p.replace("__REPO__", opp["repo"]).replace("__BRANCH__", branch).replace("__KIND__", str(opp.get("kind")))
-         .replace("__TITLE__", str(opp.get("title"))).replace("__SUMMARY__", str(opp.get("summary")))
-         .replace("__RATIONALE__", str(opp.get("rationale")))
-         .replace("__EVIDENCE__", "\n  - " + "\n  - ".join(opp.get("evidence") or []) if opp.get("evidence") else "(none)")
-         .replace("__ISSUES__", ", ".join(f"#{n}" for n in (opp.get("related_issues") or [])) or "(none)")
-         .replace("__APPROACH__", str(opp.get("approach"))).replace("__TESTS_PLAN__", str(opp.get("tests_plan") or "(design your own)"))
-         .replace("__RISK__", str(opp.get("risk"))).replace("__REVIEW_FEEDBACK__", fb)
-         .replace("__CONTRIBUTING__", _contrib_text(repo)).replace("__OSC_DIR__", str(out))
-         .replace("__QUALITY_RULES__", (config.PROMPTS_DIR / "code_quality_rules.md").read_text()))
     from .opener import CLA_FAMILY
     # Google's cla/google check counts the AI co-author as an uncovered contributor and fails the PR (puppeteer #15499, #15532)
     google = CLA_FAMILY.get(opp["repo"].split("/")[0]) == "google" or opp["repo"].split("/")[0].lower().startswith("google")
     trailer = bool(config.setting("AI_COAUTHOR_TRAILER")) and not (repo.get("raw") or {}).get("no_ai_trailer") and not google
-    p = p.replace("__TRAILER_RULE__", "Keep the default Co-authored-by trailer that your git commits add (this project discloses AI assistance)."
-                  if trailer else "Do not add AI attribution lines or Co-Authored-By trailers; the human submitter owns the commit.")
+    p = contracts.fill((config.PROMPTS_DIR / "builder.md").read_text(), {
+        "__REPO__": opp["repo"], "__BRANCH__": branch, "__KIND__": opp.get("kind"), "__TITLE__": opp.get("title"),
+        "__SUMMARY__": opp.get("summary"), "__RATIONALE__": opp.get("rationale"),
+        "__EVIDENCE__": ("\n" + "\n".join(f"  - {e}" for e in opp["evidence"])) if opp.get("evidence") else None,
+        "__ISSUES__": ", ".join(f"#{n}" for n in (opp.get("related_issues") or [])) or None,
+        "__APPROACH__": opp.get("approach"), "__TESTS_PLAN__": opp.get("tests_plan") or "(design your own)",
+        "__RISK__": opp.get("risk"), "__REVIEW_FEEDBACK__": fb or " ", "__CONTRIBUTING__": _contrib_text(repo),
+        "__OSC_DIR__": str(out), "__QUALITY_RULES__": (config.PROMPTS_DIR / "code_quality_rules.md").read_text(),
+        "__TRAILER_RULE__": ("Keep the default Co-authored-by trailer that your git commits add (this project discloses AI assistance)."
+                             if trailer else "Do not add AI attribution lines or Co-Authored-By trailers; the human submitter owns the commit."),
+    })
     res = run_claude(
         p, path, model=model, max_turns=config.setting("BUILDER_MAX_TURNS"), stage="build", repo=opp["repo"],
         skip_permissions=True, settings_json={"includeCoAuthoredBy": trailer}, disallowed_tools=["Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh repo fork:*)"],
         json_schema=BUILD_SCHEMA, max_budget_usd=float(config.setting("REVISE_BUDGET_USD") if feedback else config.setting("BUILDER_BUDGET_USD")), transcript_path=out / "builder.jsonl", timeout_s=5400,
         append_system_prompt="You are working inside an isolated clone. Never push, never open PRs, never modify files outside the repo directory except the OSC output directory you were given.",
     )
-    data = res.structured if isinstance(res.structured, dict) else None
-    if not data:
-        try:
-            data = json.loads((out / "build_result.json").read_text())
-        except Exception:
-            data = extract_json(res.text) or {}
+    data = res.structured or contracts.load_file(out / "build_result.json", BUILD_SCHEMA) or {}
     if not isinstance(data, dict):
         data = {}
     data.setdefault("completed", False)
@@ -137,18 +132,18 @@ def run_builder(opp: dict, repo: dict, path: Path, out: Path, branch: str, feedb
 
 
 def run_reviewer(opp: dict, repo: dict, path: Path, out: Path, branch: str, base: str, build: dict, diff: str, rnd: int, model: str,
-                 quality: dict | None = None) -> tuple[dict, float]:
-    p = (config.PROMPTS_DIR / "reviewer.md").read_text()
-    p = p.replace("__LINT_FINDINGS__", format_findings(quality) if quality else "(linter not run)")
+                 quality: dict | None = None, verification: dict | None = None) -> tuple[dict, float]:
     tests = "\n".join(f"- `{t.get('command')}` → {t.get('result')}" for t in (build.get("tests_run") or [])) or "(none reported)"
     trimmed = diff if len(diff) < 120_000 else diff[:120_000] + "\n... (diff truncated; read files for the rest)"
-    p = (p.replace("__REPO__", opp["repo"]).replace("__BRANCH__", branch).replace("__BASE__", base)
-         .replace("__PR_TITLE__", str(build.get("pr_title"))).replace("__SUMMARY__", str(build.get("summary")))
-         .replace("__WHY__", str(build.get("why"))).replace("__TESTS_RUN__", tests)
-         .replace("__LIMITATIONS__", str(build.get("limitations"))).replace("__PR_BODY__", str(build.get("pr_body") or "(none)")[:8000])
-         .replace("__DIFF__", trimmed)
-         .replace("__CONTRIBUTING__", _contrib_text(repo)).replace("__TEST_HINT__", _test_hint(path))
-         .replace("__OSC_DIR__", str(out)).replace("__ROUND__", str(rnd)))
+    p = contracts.fill((config.PROMPTS_DIR / "reviewer.md").read_text(), {
+        "__LINT_FINDINGS__": format_findings(quality) if quality else "(linter not run)",
+        "__REPO__": opp["repo"], "__BRANCH__": branch, "__BASE__": base, "__PR_TITLE__": build.get("pr_title"),
+        "__SUMMARY__": build.get("summary"), "__WHY__": build.get("why"), "__TESTS_RUN__": tests,
+        "__VERIFICATION__": contracts.format_verification(verification or {}),
+        "__LIMITATIONS__": build.get("limitations"), "__PR_BODY__": str(build.get("pr_body") or "")[:8000] or None,
+        "__DIFF__": trimmed, "__CONTRIBUTING__": _contrib_text(repo), "__TEST_HINT__": _test_hint(path),
+        "__OSC_DIR__": str(out), "__ROUND__": str(rnd),
+    })
     res = run_claude(
         p, path, model=model, max_turns=config.setting("REVIEWER_MAX_TURNS"), stage="review", repo=opp["repo"],
         json_schema=REVIEW_SCHEMA, max_budget_usd=float(config.setting("REVIEWER_BUDGET_USD")), transcript_path=out / f"reviewer_{rnd}.jsonl", timeout_s=2400,
@@ -157,12 +152,7 @@ def run_reviewer(opp: dict, repo: dict, path: Path, out: Path, branch: str, base
                        "Bash(pytest:*)", "Bash(.venv/bin/*)", "Bash(npm test:*)", "Bash(npx:*)", "Bash(cargo test:*)", "Bash(go test:*)",
                        "Bash(cat:*)", "Bash(ls:*)", "Bash(grep:*)", "Bash(rg:*)", f"Write({out}/*)"],
     )
-    data = res.structured if isinstance(res.structured, dict) else None
-    if not data:
-        try:
-            data = json.loads((out / f"review_round_{rnd}.json").read_text())
-        except Exception:
-            data = extract_json(res.text) or {}
+    data = res.structured or contracts.load_file(out / f"review_round_{rnd}.json", REVIEW_SCHEMA) or {}
     if not isinstance(data, dict) or "verdict" not in data:
         data = {"verdict": "revise", "score": 0, "required_fixes": [f"reviewer failed to produce a verdict: {res.error[:200]}"],
                 "strengths": [], "suggestions": [], "maintainer_perspective": ""}
@@ -191,6 +181,9 @@ def build_opportunity(opp_id: str, model: str | None = None, reviewer_model: str
     if not opp:
         raise RuntimeError(f"unknown opportunity {opp_id}")
     opp = db.parse_json_fields(opp, ["evidence", "related_issues", "related_prs", "raw"])
+    opp, fixed = contracts.normalize(opp, OPPORTUNITIES_SCHEMA["properties"]["opportunities"]["items"])
+    if fixed:
+        log.warn(STAGE, f"opportunity {opp_id} did not match the current contract, filled: {'; '.join(fixed)[:300]}", repo=opp["repo"])
     from .daily import denied, blocked
     if denied(opp["repo"]):
         raise RuntimeError(f"{opp['repo']} is on the never-touch list")
@@ -247,6 +240,17 @@ def build_opportunity(opp_id: str, model: str | None = None, reviewer_model: str
                 return change
             log.ok(STAGE, f"round {rnd}: {stats['total']} diff lines across {len(stats['files'])} files; builder cost so far ${total_cost:.2f}",
                    repo=opp["repo"], data={"files": stats["files"]})
+            # governance layer 1: the engine records what changed and re-runs the builder's tests itself
+            verification = contracts.verify_build(path, base_sha, head_sha, build)
+            (out / f"verify_round_{rnd}.json").write_text(json.dumps(verification, indent=2))
+            change["files_changed"] = verification["files_changed"] or stats["files"]
+            change["handoff"]["verification"] = {k: v for k, v in verification.items() if k != "tests"} | {
+                "tests": [{k: v for k, v in t.items() if k != "tail"} for t in verification["tests"]]}
+            contracts.stamp(change["handoff"], "build", BUILD_SCHEMA)
+            log.info(STAGE, f"verified round {rnd}: {sum(1 for t in verification['tests'] if t.get('passed'))}/"
+                     f"{sum(1 for t in verification['tests'] if t.get('rerun'))} re-run tests passed"
+                     + (f"; mismatches: {'; '.join(verification['mismatches'])[:300]}" if verification["mismatches"] else ""),
+                     repo=opp["repo"], data={"verification": change["handoff"]["verification"]})
             change["status"] = "built"
             db.upsert("changes", change, "id")
             quality = lint_change(path, base_sha, head_sha, build.get("pr_title") or "", build.get("pr_body") or "",
@@ -255,7 +259,7 @@ def build_opportunity(opp_id: str, model: str | None = None, reviewer_model: str
             (out / f"quality_round_{rnd}.json").write_text(json.dumps(quality, indent=2))
             log.info(STAGE, f"AI-pattern lint round {rnd}: score {quality['score']}/100 ({quality['verdict']}) {quality['counts']}", repo=opp["repo"],
                      data={"findings": quality["findings"][:20]})
-            review, rcost = _retry_transient(lambda: run_reviewer(opp, repo, path, out, branch, base_sha, build, diff, rnd, reviewer_model, quality), f"reviewer round {rnd}", opp["repo"])
+            review, rcost = _retry_transient(lambda: run_reviewer(opp, repo, path, out, branch, base_sha, build, diff, rnd, reviewer_model, quality, verification), f"reviewer round {rnd}", opp["repo"])
             total_cost += rcost
             change.update({"review": review, "review_score": review.get("score"), "review_verdict": review.get("verdict"),
                            "cost_usd": round(total_cost, 3), "status": "reviewed", "updated_at": time.time()})
@@ -268,6 +272,13 @@ def build_opportunity(opp_id: str, model: str | None = None, reviewer_model: str
                 review["required_fixes"] = list(review.get("required_fixes") or []) + [
                     f"AI-pattern lint score {quality['score']}/100 is below the {config.setting('MIN_QUALITY_SCORE')} gate; fix every finding listed below."]
                 log.warn(STAGE, f"reviewer approved but lint gate failed ({quality['score']}); forcing revision", repo=opp["repo"])
+            failed_rerun = [t for t in verification["tests"] if t.get("rerun") and not t.get("passed") and contracts.claimed_pass(t["claimed"])]
+            if review.get("verdict") == "approve" and failed_rerun:
+                review["verdict"] = "revise"
+                review["required_fixes"] = list(review.get("required_fixes") or []) + [
+                    f"`{t['command']}` fails when the engine re-runs it (exit {t.get('exit_code')}); make it pass or explain why it cannot run here."
+                    for t in failed_rerun]
+                log.warn(STAGE, "reviewer approved but the engine's own test re-run failed; forcing revision", repo=opp["repo"])
             if review.get("verdict") == "approve":
                 break
             if review.get("verdict") == "reject":

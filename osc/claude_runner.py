@@ -29,6 +29,7 @@ class ClaudeResult:
     error: str = ""
     transcript_path: str = ""
     tool_calls: list = field(default_factory=list)
+    contract: dict = field(default_factory=dict)   # {"version", "source", "valid", "errors", "repaired"} when a schema was given
 
 
 # This machine has no Docker and no Linux containers for the agents. An agent that believes otherwise
@@ -77,9 +78,11 @@ def run_claude(prompt: str, cwd: Path, *, model: str, max_turns: int, stage: str
                skip_permissions: bool = False, json_schema: dict | None = None, max_budget_usd: float | None = None,
                append_system_prompt: str | None = None, transcript_path: Path | None = None, settings_json: dict | None = None,
                env_extra: dict | None = None, timeout_s: int = 3600,
-               write_roots: list[Path] | None = None) -> ClaudeResult:
+               write_roots: list[Path] | None = None, resume_session: str | None = None) -> ClaudeResult:
     bin_ = config.claude_binary()
     cmd = [bin_, "-p", "--verbose", "--output-format", "stream-json", "--model", model, "--max-turns", str(max_turns)]
+    if resume_session:
+        cmd += ["--resume", resume_session]
     if skip_permissions:
         cmd.append("--dangerously-skip-permissions")
     if allowed_tools:
@@ -121,6 +124,12 @@ def run_claude(prompt: str, cwd: Path, *, model: str, max_turns: int, stage: str
     if not os.environ.get("OSC_IGNORE_PAUSE") and is_paused():   # "Pause builds": no new agents (discuss lane opts out)
         res.error = "engine paused by user"
         log.warn(stage, "claude not started: engine is paused", repo=repo)
+        return res
+    from . import contracts
+    left = contracts.unfilled(prompt)
+    if left:                                   # a renamed/missing value: never send a half-filled prompt
+        res.error = f"prompt has unfilled placeholders {left}"
+        log.error(stage, f"claude not started: {res.error}", repo=repo)
         return res
     lock = cwd / ".osc_agent_lock"
     try:
@@ -186,10 +195,40 @@ def run_claude(prompt: str, cwd: Path, *, model: str, max_turns: int, stage: str
     if proc.returncode != 0 and not res.error:
         res.error = f"exit {proc.returncode}: {stderr[-1500:]}"
         res.ok = False
+    if json_schema is not None:
+        _enforce_contract(res, json_schema, stage=stage, repo=repo, cwd=cwd, model=model, transcript_path=tp,
+                          repairable=not resume_session and "timeout" not in res.error, settings_json=settings_json,
+                          skip_permissions=skip_permissions, env_extra=env_extra, write_roots=write_roots)
     lvl = log.ok if res.ok else log.error
     lvl(stage, f"claude done ok={res.ok} turns={res.turns} cost=${res.cost_usd:.2f} {res.duration_s}s"
         + (f" err={res.error[:200]}" if res.error else ""), repo=repo)
     return res
+
+
+def _enforce_contract(res: ClaudeResult, schema: dict, *, stage: str, repo: str | None, cwd: Path, model: str,
+                      transcript_path: Path, repairable: bool, **kw) -> None:
+    """Governance layer 1: an agent's answer is accepted only if it validates against its schema. If it does not,
+    resume the same session once and ask for the corrected JSON (no tools, tiny budget). Afterwards
+    res.structured is either valid data or None; call sites never parse free text themselves."""
+    from . import contracts
+    data, source, errors = contracts.accept(schema, res.structured, res.text)
+    res.contract = {"version": contracts.fingerprint(schema), "source": source, "valid": data is not None,
+                    "errors": errors, "repaired": False}
+    if data is None and repairable and res.session_id:
+        log.warn(stage, f"answer broke its contract ({'; '.join(errors[:3])[:300]}); asking for a corrected answer", repo=repo)
+        fix = run_claude(contracts.repair_prompt(errors), cwd, model=model, max_turns=3, stage=stage + "-repair", repo=repo,
+                         json_schema=schema, max_budget_usd=0.5, timeout_s=600, resume_session=res.session_id,
+                         transcript_path=transcript_path.with_name(transcript_path.stem + "-repair.jsonl"), **kw)
+        res.cost_usd += fix.cost_usd
+        if fix.contract.get("valid"):
+            data, source, errors = fix.structured, "repair", []
+            res.contract.update({"source": "repair", "valid": True, "errors": [], "repaired": True})
+            res.ok = res.ok or fix.ok
+        else:
+            res.contract["errors"] = errors + [f"repair: {e}" for e in (fix.contract.get("errors") or [fix.error or "failed"])[:5]]
+    res.structured = data
+    if data is None:
+        log.error(stage, f"no valid answer: {'; '.join(res.contract['errors'][:3])[:400]}", repo=repo)
 
 
 def extract_json(text: str):

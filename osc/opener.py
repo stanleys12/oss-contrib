@@ -192,7 +192,7 @@ def _strip_dashes(t: str) -> str:
 
 def humanize(cid: str) -> None:
     """Casual, human-sounding PR text right before opening (user requirement). Falls back to dash stripping."""
-    from .claude_runner import run_claude, extract_json
+    from .claude_runner import run_claude
     from .analyzer import workspace_path
     c = db.row("SELECT repo, pr_title, pr_body FROM changes WHERE id=?", (cid,))
     title, body = c["pr_title"] or "", c["pr_body"] or ""
@@ -202,7 +202,7 @@ def humanize(cid: str) -> None:
                          allowed_tools=[], json_schema={"type": "object", "required": ["title", "body"],
                                                         "properties": {"title": {"type": "string"}, "body": {"type": "string"}}},
                          max_budget_usd=1.0, timeout_s=600)
-        data = res.structured if isinstance(res.structured, dict) else extract_json(res.text)
+        data = res.structured
         if isinstance(data, dict) and data.get("body"):
             # never lose issue links or code blocks
             keep = re.findall(r"(?:Fixes|Closes|Resolves|Related to) #\d+", body) + re.findall(r"```", body)
@@ -277,7 +277,7 @@ Answer with JSON: {"title": "...", "body": "...", "needs_human": ["box text", ..
 
 def fix_pr_text(cid: str, fails: list[dict]) -> bool:
     """Text-only fix for template / checkbox / disclosure failures. True if the gate is worth re-running."""
-    from .claude_runner import run_claude, extract_json
+    from .claude_runner import run_claude
     from .analyzer import live_path
     from .compliance import check_change
     c = db.parse_json_fields(db.row("SELECT * FROM changes WHERE id=?", (cid,)), ["tests_run", "diff_stats"])
@@ -291,7 +291,7 @@ def fix_pr_text(cid: str, fails: list[dict]) -> bool:
                      json_schema={"type": "object", "required": ["title", "body", "needs_human"],
                                   "properties": {"title": {"type": "string"}, "body": {"type": "string"},
                                                  "needs_human": {"type": "array", "items": {"type": "string"}}}})
-    data = res.structured if isinstance(res.structured, dict) else extract_json(res.text)
+    data = res.structured
     if not isinstance(data, dict) or not data.get("body"):
         log.warn(STAGE, f"{cid}: PR text fix failed: {res.error[:200]}")
         return False

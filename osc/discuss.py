@@ -22,7 +22,7 @@ import traceback
 
 from . import config, db, log
 from .analyzer import ensure_clone, workspace_path
-from .claude_runner import extract_json, run_claude
+from .claude_runner import run_claude
 from .daily import PROJECT
 from .opener import _strip_dashes
 from .responder import _clip, _epoch, _gh as _gh_raw
@@ -261,7 +261,7 @@ def triage(cands: list[dict], st: dict) -> tuple[list[dict], float]:
                          stage="discuss-triage", repo=None, json_schema=TRIAGE_SCHEMA, max_budget_usd=0.3, timeout_s=300,
                          disallowed_tools=["Bash", "Read", "Grep", "Glob", "LS", "Edit", "Write", "WebFetch", "WebSearch", "Task", "NotebookEdit"])
         cost += res.cost_usd
-        v = res.structured if isinstance(res.structured, dict) else extract_json(res.text)
+        v = res.structured
         verdicts = {int(x.get("n", 0)): x for x in ((v or {}).get("verdicts") or []) if isinstance(x, dict)}
         for k, d in enumerate(batch):
             x = verdicts.get(k + 1)
@@ -304,7 +304,7 @@ def draft(d: dict) -> tuple[dict, float]:
                      allowed_tools=["Read", "Grep", "Glob", "LS", "Bash(git log:*)", "Bash(git show:*)", "Bash(git grep:*)", "Bash(git blame:*)",
                                     "Bash(gh issue view:*)", "Bash(gh pr view:*)", "Bash(gh search:*)", "Bash(python:*)", "Bash(python3:*)",
                                     "Bash(uv:*)", "Bash(.venv/bin/*)", "Bash(cat:*)", "Bash(ls:*)", "Bash(grep:*)", "Bash(rg:*)"])
-    a = res.structured if isinstance(res.structured, dict) else extract_json(res.text)
+    a = res.structured
     if not isinstance(a, dict):
         a = {"answer": False, "reason": f"no answer from agent: {res.error[:200]}"}
     cost = res.cost_usd
@@ -317,7 +317,7 @@ def draft(d: dict) -> tuple[dict, float]:
                          max_budget_usd=1.5, timeout_s=1200,
                          allowed_tools=["Read", "Grep", "Glob", "LS", "Bash(git log:*)", "Bash(git show:*)", "Bash(git grep:*)", "Bash(cat:*)", "Bash(grep:*)"])
         cost += chk.cost_usd
-        v = chk.structured if isinstance(chk.structured, dict) else extract_json(chk.text) or {"ok": False, "problems": ["checker gave no verdict"]}
+        v = chk.structured or {"ok": False, "problems": ["checker gave no verdict"]}
         a["check"] = v
         if not v.get("ok"):
             a["answer"] = False

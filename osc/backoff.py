@@ -94,7 +94,7 @@ def _confirm_stop(repo: str, pr: dict, phrase: str, who: str, body: str) -> tupl
     contribution as a rule (stop) or this was specific to one PR (keep). Fails safe to NOT stopping."""
     if not config.setting("BACKOFF_CLASSIFY"):
         return True, f"phrase '{phrase}' from {who}"
-    from .claude_runner import run_claude, extract_json
+    from .claude_runner import run_claude
     ctx = f"{who}: {body}" + _referenced_issue(repo, body)
     p = (config.PROMPTS_DIR / "backoff.md").read_text()
     for k, v in {"__REPO__": repo, "__PR_URL__": pr.get("url", ""), "__PR_TITLE__": str(pr.get("title") or ""),
@@ -104,7 +104,7 @@ def _confirm_stop(repo: str, pr: dict, phrase: str, who: str, body: str) -> tupl
         r = run_claude(p, config.ROOT, model="sonnet", max_turns=2, stage=STAGE, repo=repo, allowed_tools=[],
                        json_schema={"type": "object", "required": ["stop"], "properties": {"stop": {"type": "boolean"}, "reason": {"type": "string"}}},
                        max_budget_usd=0.4, timeout_s=300)
-        d = r.structured if isinstance(r.structured, dict) else extract_json(r.text)
+        d = r.structured
         if isinstance(d, dict):
             return bool(d.get("stop")), d.get("reason", phrase)
     except Exception as e:

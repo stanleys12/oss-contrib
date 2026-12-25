@@ -26,7 +26,7 @@ import urllib.request
 from pathlib import Path
 
 from . import config, db, log
-from .claude_runner import extract_json, run_claude
+from .claude_runner import run_claude
 from .daily import PROJECT, send_digest
 
 STAGE = "advisory"
@@ -160,7 +160,7 @@ def draft(c: dict) -> dict:
     res = run_claude(p, cwd, model=config.setting("ADVISORY_MODEL"), max_turns=40, stage=STAGE, repo=c["ghsa"],
                      json_schema=ADVISORY_SCHEMA, max_budget_usd=float(config.setting("ADVISORY_BUDGET_USD")), timeout_s=1800,
                      allowed_tools=["Bash(gh api:*)", "Bash(gh search:*)", "Bash(gh pr view:*)", "Bash(gh release:*)", "WebFetch", "WebSearch"])
-    a = res.structured if isinstance(res.structured, dict) else extract_json(res.text) or {"found": False, "reason": "no answer"}
+    a = res.structured or {"found": False, "reason": "no answer"}
     a["cost"] = res.cost_usd
     if not a.get("found"):
         return {"ghsa": c["ghsa"], "found": False, "reason": a.get("reason", ""), "cost": res.cost_usd}
@@ -173,7 +173,7 @@ def draft(c: dict) -> dict:
     vr = run_claude(vp, cwd, model=config.setting("ADVISORY_MODEL"), max_turns=30, stage="advisory-check", repo=c["ghsa"],
                     json_schema=VERIFY_SCHEMA, max_budget_usd=float(config.setting("ADVISORY_BUDGET_USD")), timeout_s=1200,
                     allowed_tools=["Bash(gh api:*)", "Bash(gh search:*)", "WebFetch", "WebSearch"])
-    v = vr.structured if isinstance(vr.structured, dict) else extract_json(vr.text) or {"verdict": "reject", "problems": ["no verdict"]}
+    v = vr.structured or {"verdict": "reject", "problems": ["no verdict"]}
     a["cost"] += vr.cost_usd
     if v["verdict"] == "fix":
         if v.get("addition") is not None:
@@ -198,12 +198,12 @@ Answer with JSON: {"body": "..."}"""
 
 def _humanize(body: str, ghsa: str) -> str:
     import re as _re
-    from .claude_runner import run_claude, extract_json
+    from .claude_runner import run_claude
     try:
         r = run_claude(HUMANIZE.replace("__BODY__", body), config.ROOT, model="sonnet", max_turns=2, stage=STAGE, repo=ghsa,
                        allowed_tools=[], json_schema={"type": "object", "required": ["body"], "properties": {"body": {"type": "string"}}},
                        max_budget_usd=0.5, timeout_s=300)
-        d = r.structured if isinstance(r.structured, dict) else extract_json(r.text)
+        d = r.structured
         if isinstance(d, dict) and d.get("body"):
             keep = set(_re.findall(r"https?://\S+", body)) | set(_re.findall(r"GHSA-[\w-]+|CVE-[\d-]+", body))
             out = d["body"].replace("—", ", ").replace("–", "-")

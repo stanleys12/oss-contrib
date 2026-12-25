@@ -139,7 +139,7 @@ def allowed(full: str, stars: int | None = None) -> bool:
 
 def sweep(limit: int | None = None, batch: int = 60) -> dict:
     """Judge every repo in the DB that the lists don't decide and that has enough stars to possibly be famous."""
-    from .claude_runner import run_claude, extract_json
+    from .claude_runner import run_claude
     c = _load()
     todo = []
     for r in db.rows("SELECT full_name, stars, description FROM repos WHERE stars>=? ORDER BY stars DESC", (JUDGE_MIN_STARS,)):
@@ -158,7 +158,7 @@ def sweep(limit: int | None = None, batch: int = 60) -> dict:
                          max_turns=2, stage=STAGE, repo=None, allowed_tools=[], json_schema=SCHEMA,
                          max_budget_usd=1.0, timeout_s=600)
         cost += res.cost_usd
-        d = res.structured if isinstance(res.structured, dict) else extract_json(res.text)
+        d = res.structured
         names = {r["full_name"].lower() for r in chunk}
         for v in (d or {}).get("verdicts") or []:
             f = str(v.get("repo", "")).lower()
