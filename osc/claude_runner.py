@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -75,7 +76,8 @@ def run_claude(prompt: str, cwd: Path, *, model: str, max_turns: int, stage: str
                allowed_tools: list[str] | None = None, disallowed_tools: list[str] | None = None,
                skip_permissions: bool = False, json_schema: dict | None = None, max_budget_usd: float | None = None,
                append_system_prompt: str | None = None, transcript_path: Path | None = None, settings_json: dict | None = None,
-               env_extra: dict | None = None, timeout_s: int = 3600) -> ClaudeResult:
+               env_extra: dict | None = None, timeout_s: int = 3600,
+               write_roots: list[Path] | None = None) -> ClaudeResult:
     bin_ = config.claude_binary()
     cmd = [bin_, "-p", "--verbose", "--output-format", "stream-json", "--model", model, "--max-turns", str(max_turns)]
     if skip_permissions:
@@ -90,8 +92,16 @@ def run_claude(prompt: str, cwd: Path, *, model: str, max_turns: int, stage: str
         cmd += ["--max-budget-usd", str(max_budget_usd)]
     if append_system_prompt:
         cmd += ["--append-system-prompt", append_system_prompt]
-    if settings_json:
-        cmd += ["--settings", json.dumps(settings_json)]
+    settings = dict(settings_json or {})
+    harness_mode = str(config.setting("HARNESS_MODE")).lower()
+    if harness_mode != "off":                # every agent runs under the PreToolUse hook harness (osc/harness.py)
+        from . import harness
+        hooks = harness.settings(sys.executable)["hooks"]
+        for ev, entries in (settings.get("hooks") or {}).items():
+            hooks.setdefault(ev, []).extend(entries)
+        settings["hooks"] = hooks
+    if settings:
+        cmd += ["--settings", json.dumps(settings)]
 
     env = os.environ.copy()
     env.pop("CLAUDECODE", None)              # allow nesting when launched from inside Claude Code
@@ -99,6 +109,9 @@ def run_claude(prompt: str, cwd: Path, *, model: str, max_turns: int, stage: str
     env["GH_TOKEN"] = config.github_token()  # lets the agent use `gh` read-only for issue/PR research
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["PATH"] = _nodocker_path() + os.pathsep + env.get("PATH", "")  # docker-family commands fail fast here
+    roots = [cwd] + ([Path(transcript_path).parent] if transcript_path else []) + [Path(r) for r in (write_roots or [])]
+    env.update({"OSC_HARNESS_MODE": harness_mode, "OSC_HARNESS_STAGE": stage, "OSC_HARNESS_REPO": repo or "",
+                "OSC_HARNESS_ROOTS": os.pathsep.join(str(Path(r).resolve()) for r in roots)})
     if env_extra:
         env.update(env_extra)
 
