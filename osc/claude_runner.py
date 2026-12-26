@@ -120,10 +120,11 @@ def run_claude(prompt: str, cwd: Path, *, model: str, max_turns: int, stage: str
 
     t0 = time.time()
     res = ClaudeResult(ok=False)
-    from .pause import is_paused
-    if not os.environ.get("OSC_IGNORE_PAUSE") and is_paused():   # "Pause builds": no new agents (discuss lane opts out)
-        res.error = "engine paused by user"
-        log.warn(stage, "claude not started: engine is paused", repo=repo)
+    from . import policy
+    gate = policy.agent_gate(stage)          # pause, engine-wide daily spend cap, circuit breaker (governance layer 3)
+    if not gate:
+        res.error = gate.reason
+        log.warn(stage, f"claude not started: {gate.reason}", repo=repo)
         return res
     from . import contracts
     left = contracts.unfilled(prompt)
@@ -195,6 +196,7 @@ def run_claude(prompt: str, cwd: Path, *, model: str, max_turns: int, stage: str
     if proc.returncode != 0 and not res.error:
         res.error = f"exit {proc.returncode}: {stderr[-1500:]}"
         res.ok = False
+    policy.record_agent(stage, repo, res.ok, res.cost_usd, res.error)
     if json_schema is not None:
         _enforce_contract(res, json_schema, stage=stage, repo=repo, cwd=cwd, model=model, transcript_path=tp,
                           repairable=not resume_session and "timeout" not in res.error, settings_json=settings_json,

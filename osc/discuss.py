@@ -332,12 +332,14 @@ def post(d: dict, body: str, reply_to: str | None = None, disclose: bool = True)
         body = body.rstrip() + "\n\n" + note
     if reply_to:
         q = 'mutation($id: ID!, $body: String!, $r: ID!) { addDiscussionComment(input: {discussionId: $id, body: $body, replyToId: $r}) { comment { url } } }'
-        rc, out = _gh("api", "graphql", "-f", f"query={q}", "-f", f"id={d['id']}", "-f", f"body={body}", "-f", f"r={reply_to}")
+        rc, out = _gh("api", "graphql", "-f", f"query={q}", "-f", f"id={d['id']}", "-f", f"body={body}", "-f", f"r={reply_to}",
+                      policy_repo=(d.get("repository") or {}).get("nameWithOwner"))
         if rc != 0:
             raise RuntimeError(f"reply failed: {out[:200]}")
         return json.loads(out)["data"]["addDiscussionComment"]["comment"]["url"]
     q = 'mutation($id: ID!, $body: String!) { addDiscussionComment(input: {discussionId: $id, body: $body}) { comment { url } } }'
-    rc, out = _gh("api", "graphql", "-f", f"query={q}", "-f", f"id={d['id']}", "-f", f"body={body}")
+    rc, out = _gh("api", "graphql", "-f", f"query={q}", "-f", f"id={d['id']}", "-f", f"body={body}",
+                  policy_repo=(d.get("repository") or {}).get("nameWithOwner"))
     if rc != 0:
         raise RuntimeError(f"post failed: {out[:200]}")
     return json.loads(out)["data"]["addDiscussionComment"]["comment"]["url"]

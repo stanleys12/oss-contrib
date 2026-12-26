@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import config, db, log
+from . import config, db, log, policy
 
 STAGE = "today"
 PROJECT = Path(__file__).resolve().parent.parent
@@ -41,9 +41,13 @@ QUERY = """query($q: String!, $after: String) { search(query: $q, type: ISSUE, f
 MAX_PAGES = 8
 
 
-def _gh(*args: str, timeout: int = 60) -> tuple[int, str]:
+def _gh(*args: str, timeout: int = 60, policy_repo: str | None = None) -> tuple[int, str]:
+    d, refused = policy.gate_cmd(["gh", *args], policy_repo)   # governance layer 3: every GitHub write is checked
+    if refused:
+        return 1, refused
     r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout,
                        env={**os.environ, "GH_TOKEN": config.github_token()})
+    policy.record(d, policy_repo or policy.repo_of(args), r.returncode == 0)
     return r.returncode, r.stdout if r.returncode == 0 else (r.stderr or r.stdout)
 
 

@@ -23,7 +23,7 @@ import re
 import subprocess
 import time
 
-from . import config, db, log
+from . import config, db, log, policy
 
 STAGE = "open"
 
@@ -45,8 +45,12 @@ def _gh_env() -> dict:
     return {**os.environ, "GH_TOKEN": config.github_token()}
 
 
-def _gh(*args: str, timeout: int = 120) -> tuple[int, str]:
+def _gh(*args: str, timeout: int = 120, policy_repo: str | None = None) -> tuple[int, str]:
+    d, refused = policy.gate_cmd(["gh", *args], policy_repo)   # governance layer 3: every GitHub write is checked
+    if refused:
+        return 1, refused
     r = subprocess.run(["gh", *args], capture_output=True, text=True, env=_gh_env(), timeout=timeout)
+    policy.record(d, policy_repo or policy.repo_of(args), r.returncode == 0)
     return r.returncode, (r.stdout if r.returncode == 0 else (r.stderr or r.stdout))
 
 
@@ -229,8 +233,10 @@ def open_pr(cid: str) -> str:
     else:
         payload = json.dumps({"title": c["pr_title"], "body": c["pr_body"] or "", "head": f"{me}:{c['branch']}",
                               "base": base, "maintainer_can_modify": True})
-        r = subprocess.run(["gh", "api", "-X", "POST", f"repos/{c['repo']}/pulls", "--input", "-", "-q", ".html_url"],
-                           input=payload, capture_output=True, text=True, env=_gh_env(), timeout=120)
+        cmd = ["gh", "api", "-X", "POST", f"repos/{c['repo']}/pulls", "--input", "-", "-q", ".html_url"]
+        d = policy.require_cmd(cmd, c["repo"])          # governance layer 3 (raises if refused)
+        r = subprocess.run(cmd, input=payload, capture_output=True, text=True, env=_gh_env(), timeout=120)
+        policy.record(d, c["repo"], r.returncode == 0)
         if r.returncode != 0:
             raise RuntimeError(f"PR create failed: {(r.stderr or r.stdout)[-300:]}")
         url = r.stdout.strip()

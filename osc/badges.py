@@ -14,7 +14,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from . import config
+from . import config, policy
 
 PROJECT = Path(__file__).resolve().parent.parent
 CACHE_F = PROJECT / "data" / "badges.json"
@@ -59,8 +59,12 @@ PAIR_Q = """query($q: String!, $after: String) { search(query: $q, type: ISSUE, 
     commits(first: 60) { nodes { commit { authors(first: 6) { nodes { user { login } } } } } } } } } }"""
 
 
-def _gh(*args: str) -> tuple[int, str]:
+def _gh(*args: str, policy_repo: str | None = None) -> tuple[int, str]:
+    d, refused = policy.gate_cmd(["gh", *args], policy_repo)   # governance layer 3: every GitHub write is checked
+    if refused:
+        return 1, refused
     r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=120, env={**os.environ, "GH_TOKEN": config.github_token()})
+    policy.record(d, policy_repo or policy.repo_of(args), r.returncode == 0)
     return r.returncode, r.stdout if r.returncode == 0 else r.stderr
 
 

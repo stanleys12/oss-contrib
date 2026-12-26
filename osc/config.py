@@ -150,6 +150,17 @@ DEFAULTS = {
     "BUILDER_MAX_TURNS": 200,
     "REVIEWER_MAX_TURNS": 40,
     "MAX_REVIEW_ROUNDS": 3,       # builder <-> reviewer iterations
+    # governance layer 3 (osc/policy.py): the one checkpoint for outward actions and agent runs
+    "ENGINE_DAILY_USD": 250.0,    # all agent spend per day across every lane (observed max so far ~$56; lanes alone allow ~$420)
+    "POLICY_FREEZE": False,       # True = nothing leaves the machine (no PRs, pushes, comments); agents still work locally
+    "POLICY_DAILY_CAPS": {},      # per-action daily caps overriding policy.ACTIONS, e.g. {"reply_comment": 20}
+    "POLICY_REPO_DAILY_CAPS": {}, # per-action per-repo daily caps overriding policy.ACTIONS
+    "BREAKER_FAILS": 4,           # a stage whose last N agent runs all failed is stopped ...
+    "BREAKER_COOLDOWN_H": 2.0,    # ... for this many hours after the last failure
+    "PLAN_APPROVAL": "off",       # off | risky | all: plans that need your yes on the Governance page before building
+    "PLAN_AUTO_MIN_CONFIDENCE": 0.7,  # risky mode: below this scout confidence, ask first
+    "PLAN_AUTO_MIN_ACCEPT": 0.55,     # risky mode: below this accept likelihood, ask first
+    "PLAN_APPROVAL_KINDS": [],        # risky mode: kinds that always ask first, e.g. ["feature"]
     "HARNESS_MODE": "enforce",    # hook harness on every agent (osc/harness.py): enforce | audit (log only) | off
     "AI_COAUTHOR_TRAILER": True,  # keep Claude Code's Co-authored-by trailer (disclosure); False strips it
     "MIN_QUALITY_SCORE": 85,      # AI-pattern lint gate (0-100); below this a change cannot become 'ready'

@@ -409,6 +409,47 @@ def playbook():
     return out
 
 
+@app.get("/api/governance")
+def governance():
+    """Governance page: today's spend vs the engine-wide cap, outward actions vs their caps, refusals, open circuit
+    breakers, hook-harness blocks, and plans waiting for your approval."""
+    from . import policy
+    return policy.status()
+
+
+class PlanDecision(BaseModel):
+    decision: str
+    note: str = ""
+
+
+@app.post("/api/governance/plans/{oid}")
+def decide_plan(oid: str, d: PlanDecision):
+    from . import policy
+    if not db.row("SELECT id FROM opportunities WHERE id=?", (oid,)):
+        raise HTTPException(404, "unknown opportunity")
+    try:
+        out = policy.decide_plan(oid, d.decision, d.note)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if d.decision == "approve":                       # build it now rather than waiting for the next scheduled run
+        db.update("opportunities", "id", oid, {"status": "queued", "updated_at": time.time()})
+        out["job"] = enqueue("build", oid, {})
+    return out
+
+
+class GovernanceSettings(BaseModel):
+    PLAN_APPROVAL: str | None = None
+    POLICY_FREEZE: bool | None = None
+
+
+@app.post("/api/governance/settings")
+def governance_settings(g: GovernanceSettings):
+    patch = {k: v for k, v in g.model_dump().items() if v is not None}
+    if "PLAN_APPROVAL" in patch and patch["PLAN_APPROVAL"] not in ("off", "risky", "all"):
+        raise HTTPException(400, "PLAN_APPROVAL must be off, risky or all")
+    return {"settings": config.save_settings(patch)}
+
+
 @app.get("/api/settings")
 def get_settings():
     return {"settings": config.all_settings(), "domains": {k: {"label": v["label"], "seeds": len(v["seeds"])} for k, v in config.DOMAINS.items()}}

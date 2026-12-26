@@ -14,7 +14,7 @@ import subprocess
 import threading
 import time
 
-from . import config, log
+from . import config, log, policy
 
 STAGE = "prefilter"
 CLAIM_RE = re.compile(r"((would|'d) (like|love) to (take|work on|pick up|tackle) (it|this)|can i (take|work on|pick up) (it|this)|"
@@ -46,9 +46,14 @@ def _pace() -> None:
 
 
 def _gh(*args: str, timeout: int = 90, _retry: bool = True) -> str:
+    d, refused = policy.gate_cmd(["gh", *args])          # reads only today; any write would still be checked
+    if refused:
+        log.warn(STAGE, refused)
+        return ""
     env = {**os.environ, "GH_TOKEN": config.github_token()}
     _pace()
     r = subprocess.run(["gh", *args], capture_output=True, text=True, env=env, timeout=timeout)
+    policy.record(d, policy.repo_of(args), r.returncode == 0)
     if r.returncode != 0:
         err = (r.stderr or r.stdout).strip()[:200]
         if _retry and re.search(r"secondary rate limit|abuse", err, re.I):

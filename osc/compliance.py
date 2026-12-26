@@ -9,7 +9,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import config, db, log
+from . import config, db, log, policy
 from .analyzer import live_path, workspace_path, assert_workspace_free, _default_branch, osc_dir, _run
 from .claude_runner import run_claude
 from .contributor import _git
@@ -20,8 +20,13 @@ STAGE = "comply"
 
 
 def _gh(args: list[str], cwd: Path | None = None) -> str:
+    d, refused = policy.gate_cmd(["gh", *args])          # reads only today; any write would still be checked
+    if refused:
+        return ""
     env = {**os.environ, "GH_TOKEN": config.github_token()}
-    return subprocess.run(["gh", *args], cwd=str(cwd) if cwd else None, capture_output=True, text=True, env=env, timeout=120).stdout
+    r = subprocess.run(["gh", *args], cwd=str(cwd) if cwd else None, capture_output=True, text=True, env=env, timeout=120)
+    policy.record(d, policy.repo_of(args), r.returncode == 0)
+    return r.stdout
 
 
 def deterministic_checks(c: dict, repo: dict, path: Path) -> list[dict]:

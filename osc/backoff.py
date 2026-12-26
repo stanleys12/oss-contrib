@@ -21,7 +21,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import config, db, log
+from . import config, db, log, policy
 from .daily import PROJECT, send_digest
 
 STAGE = "backoff"
@@ -45,9 +45,13 @@ _STOP = re.compile(
 )
 
 
-def _gh(*args: str, timeout: int = 60) -> tuple[int, str]:
+def _gh(*args: str, timeout: int = 60, policy_repo: str | None = None) -> tuple[int, str]:
+    d, refused = policy.gate_cmd(["gh", *args], policy_repo)   # governance layer 3: every GitHub write is checked
+    if refused:
+        return 1, refused
     r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout,
                        env={**os.environ, "GH_TOKEN": config.github_token(), "GIT_TERMINAL_PROMPT": "0"})
+    policy.record(d, policy_repo or policy.repo_of(args), r.returncode == 0)
     return r.returncode, (r.stdout if r.returncode == 0 else (r.stderr or r.stdout)).strip()
 
 

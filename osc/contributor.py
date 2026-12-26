@@ -193,6 +193,14 @@ def build_opportunity(opp_id: str, model: str | None = None, reviewer_model: str
     repo = db.parse_json_fields(db.row("SELECT * FROM repos WHERE full_name=?", (opp["repo"],)), ["raw"])
     if (repo.get("raw") or {}).get("ai_prohibited"):
         raise RuntimeError(f"{opp['repo']} forbids AI-written PRs: {repo['raw']['ai_prohibited']}")
+    from . import policy
+    gate, why = policy.plan_gate(opp)       # governance layer 3: a human yes before money is spent, when required
+    if gate != "build":
+        status = "awaiting_approval" if gate == "await" else "rejected"
+        db.update("opportunities", "id", opp_id, {"status": status, "status_note": f"plan needs your approval: {why}" if gate == "await" else why,
+                                                 "updated_at": time.time()})
+        log.info(STAGE, f"not building '{opp['title']}': {why}" + (" (approve it on the Governance page)" if gate == "await" else ""), repo=opp["repo"])
+        return {"id": None, "opportunity_id": opp_id, "repo": opp["repo"], "status": status, "status_note": why}
     model = model or config.setting("BUILDER_MODEL")
     reviewer_model = reviewer_model or config.setting("REVIEWER_MODEL")
     max_rounds = max_rounds or config.setting("MAX_REVIEW_ROUNDS")
@@ -344,18 +352,24 @@ def prepare_submission(change_id: str) -> dict:
     r = subprocess.run(["gh", "repo", "view", fork, "--json", "url", "-q", ".url"], capture_output=True, text=True, env=env)
     if r.returncode != 0:
         log.info("prepare", f"forking {ch['repo']} → {fork}", repo=ch["repo"])
+        from . import policy
+        d = policy.require("fork", ch["repo"])
         r = subprocess.run(["gh", "repo", "fork", ch["repo"], "--clone=false", "--remote=false"], capture_output=True, text=True, env=env)
+        policy.record(d, ch["repo"], r.returncode == 0)
         if r.returncode != 0:
             raise RuntimeError(f"fork failed: {r.stderr[-300:]}")
         time.sleep(3)
     fork_url = f"https://github.com/{fork}"
     push_url = f"https://{me}:{config.github_token()}@github.com/{fork}.git"
     # a named remote gives --force-with-lease a tracking ref to compare against (re-pushes after amends stay safe)
+    from . import policy
+    d = policy.require("push_branch", ch["repo"])     # before the token-bearing push URL is written to the clone's config
     subprocess.run(["git", "remote", "remove", "fork"], cwd=str(path), capture_output=True)
     subprocess.run(["git", "remote", "add", "fork", push_url], cwd=str(path), capture_output=True)
     subprocess.run(["git", "fetch", "-q", "fork", ch["branch"]], cwd=str(path), capture_output=True, env=env)
     r = subprocess.run(["git", "push", "--force-with-lease", "fork", f"{ch['branch']}:{ch['branch']}"], cwd=str(path),
                        capture_output=True, text=True, env=env)
+    policy.record(d, ch["repo"], r.returncode == 0)
     subprocess.run(["git", "remote", "set-url", "fork", f"https://github.com/{fork}.git"], cwd=str(path), capture_output=True)  # drop token from config
     if r.returncode != 0:
         raise RuntimeError(f"push to fork failed: {r.stderr[-300:].replace(config.github_token(), '***')}")

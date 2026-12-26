@@ -81,7 +81,7 @@ def run_job(job: dict) -> dict:
             for o in opps:
                 try:
                     ch = build_opportunity(o["id"])
-                    summary[r].append({"opportunity": o["title"], "change": ch["id"], "status": ch["status"]})
+                    summary[r].append({"opportunity": o["title"], "change": ch.get("id"), "status": ch["status"]})
                 except Exception as e:
                     summary[r].append({"opportunity": o["title"], "error": str(e)[:300]})
         return summary

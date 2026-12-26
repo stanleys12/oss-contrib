@@ -26,7 +26,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import config, db, log
+from . import config, db, log, policy
 from .analyzer import ensure_clone, osc_dir
 from .claude_runner import run_claude
 from .daily import DENY, blocked, PROJECT, needs_gpu, send_digest
@@ -63,9 +63,13 @@ RESEARCH_TOOLS = ["Read", "Grep", "Glob", "LS", "Bash(git log:*)", "Bash(git sho
                   "Bash(mkdir:*)", "Write", "Edit"]
 
 
-def _gh(*args: str, timeout: int = 60) -> tuple[int, str]:
+def _gh(*args: str, timeout: int = 60, policy_repo: str | None = None) -> tuple[int, str]:
+    d, refused = policy.gate_cmd(["gh", *args], policy_repo)   # governance layer 3: every GitHub write is checked
+    if refused:
+        return 1, refused
     r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout,
                        env={**os.environ, "GH_TOKEN": config.github_token()})
+    policy.record(d, policy_repo or policy.repo_of(args), r.returncode == 0)
     return r.returncode, (r.stdout if r.returncode == 0 else (r.stderr or r.stdout)).strip()
 
 
@@ -198,8 +202,10 @@ def report(fid: str, force: bool = False) -> dict:
         raise RuntimeError("report contains a secret or local path; not sending")
     payload = json.dumps({"summary": a.get("title", "")[:1024], "description": body,
                           "severity": (a.get("severity", "") or "").split()[0].lower() or None})
+    d = policy.require("security_report", repo)          # governance layer 3 (raises if refused)
     p = subprocess.run(["gh", "api", "-X", "POST", f"repos/{repo}/security-advisories/reports", "--input", "-", "-q", ".html_url"],
                        input=payload, capture_output=True, text=True, env={**os.environ, "GH_TOKEN": config.github_token()}, timeout=120)
+    policy.record(d, repo, p.returncode == 0)
     if p.returncode != 0:
         raise RuntimeError(f"private report failed: {(p.stderr or p.stdout)[:200]}")
     a["submitted"] = p.stdout.strip()

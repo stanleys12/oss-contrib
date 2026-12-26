@@ -49,7 +49,7 @@ window.addEventListener('hashchange', () => { parseHash(); render(); });
 async function render(soft = false) {
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('active', a.dataset.view === route.view));
   const main = $('#main'); const scroll = main.scrollTop;
-  const views = { overview: vOverview, repos: vRepos, opps: vOpps, changes: vChanges, playbook: vPlaybook, activity: vActivity, settings: vSettings };
+  const views = { overview: vOverview, repos: vRepos, opps: vOpps, changes: vChanges, playbook: vPlaybook, governance: vGovernance, activity: vActivity, settings: vSettings };
   try { main.innerHTML = await (views[route.view] || vOverview)(); } catch (e) { main.innerHTML = `<div class="card">error: ${esc(e.message)}</div>`; }
   if (soft) main.scrollTop = scroll;
   main.querySelectorAll('[data-feed]').forEach(el => { const repo = el.dataset.feed || null; const f = repo ? (e => e.repo === repo) : null; if (f) f.repo = repo; feedInto(el, f); });
@@ -330,6 +330,37 @@ async function vPlaybook() {
 }
 
 /* ---------------- Activity / Settings ---------------- */
+/* ---------------- governance: policy checkpoint, hook harness, plan approvals ---------------- */
+async function vGovernance() {
+  const g = await api('/governance');
+  const bar = (n, cap) => { const p = cap ? Math.min(100, Math.round(100 * n / cap)) : 0;
+    return `<div style="background:var(--bg3);border-radius:4px;height:8px;width:160px;display:inline-block;vertical-align:middle"><div style="width:${p}%;height:8px;border-radius:4px;background:${p >= 100 ? 'var(--err)' : p >= 80 ? 'var(--warn)' : 'var(--ok)'}"></div></div>`; };
+  const mode = (m, label) => `<button class="sm ${g.plan_mode === m ? 'primary' : ''}" onclick="govSet({PLAN_APPROVAL:'${m}'})">${label}</button>`;
+  const plans = g.awaiting.length ? g.awaiting.map(o => `<div class="card"><div class="row"><div class="grow">${badge(o.kind)} <a href="#/opps/${esc(o.id)}">${esc(o.title)}</a>
+      <div class="small"><a href="#/repos/${esc(o.repo)}">${esc(o.repo)}</a> · confidence ${pct(o.confidence)} · accept ${pct(o.accept_likelihood)} · ${esc(o.status_note || '')}</div></div>
+      <button class="sm primary" onclick="govPlan('${esc(o.id)}','approve')">Approve &amp; build</button> <button class="sm" onclick="govPlan('${esc(o.id)}','reject')">Reject</button></div>
+      <div class="small" style="margin-top:6px"><b>Plan:</b> ${md(o.approach || o.summary || '')}</div></div>`).join('')
+    : `<div class="empty">No plans waiting.${g.plan_mode === 'off' ? ' Approval is off, so the engine builds without asking.' : ''}</div>`;
+  const denied = g.denied.length ? `<table>${g.denied.map(d => `<tr><td class="small">${fmtT(d.ts)}</td><td>${badge(d.name)}</td><td class="small">${esc(d.repo)}</td><td class="small">${esc(d.note)}</td></tr>`).join('')}</table>` : '<span class="muted">nothing refused yet</span>';
+  const hb = g.harness_blocks.length ? `<table>${g.harness_blocks.map(h => `<tr><td class="small">${fmtT(h.ts)}</td><td>${badge(h.rule)}</td><td class="small">${esc(h.stage)} ${esc(h.repo)}</td><td class="mono small">${esc(String(h.input).slice(0, 140))}</td></tr>`).join('')}</table>` : '<span class="muted">no agent tool calls blocked this month</span>';
+  const shown = g.actions.filter(a => a.today || ['open_pr', 'reply_comment', 'discussion_comment', 'push_branch'].includes(a.action));
+  return `<h1>Governance</h1><div class="sub">Three layers keep the agents predictable: <b>contracts</b> (every handoff validated, the builder's claims re-checked), the <b>hook harness</b> (what an agent may do while it runs: ${esc(g.harness_mode)}), and this <b>policy checkpoint</b> (what the engine may do, and when you decide).</div>
+  <div class="grid2"><div>
+    <div class="card"><h3>Today</h3><div>Agent spend ${bar(g.spend_today, g.spend_cap)} <b>$${g.spend_today.toFixed(2)}</b> of $${g.spend_cap.toFixed(0)} engine-wide cap</div>
+      <div style="margin-top:8px">Outward actions: ${g.frozen ? `<b style="color:var(--err)">frozen</b> (nothing leaves this machine) <button class="sm" onclick="govSet({POLICY_FREEZE:false})">Unfreeze</button>` : `allowed <button class="sm" onclick="govFreeze()">Freeze</button>`}</div>
+      ${g.breakers.length ? `<h3>Stopped stages</h3>${g.breakers.map(b => `<div class="small">${badge(b.stage, 'failed')} ${esc(b.why)}</div>`).join('')}` : ''}
+      <table style="margin-top:8px">${shown.map(a => `<tr><td>${esc(a.action)}</td><td>${bar(a.today, a.cap)}</td><td class="small">${a.today} / ${a.cap}</td></tr>`).join('')}</table></div>
+    <div class="card"><h3>Refused by policy</h3>${denied}</div>
+    <div class="card"><h3>Blocked by the hook harness</h3>${hb}</div>
+  </div><div>
+    <div class="card"><h3>Plan approval</h3><div class="small">Ask you before spending money on a build. ${mode('off', 'Off')} ${mode('risky', 'Risky plans only')} ${mode('all', 'Every plan')}</div>
+      <div class="small muted" style="margin-top:6px">Past data: the scout's confidence did not predict which builds succeeded (30% vs 31%), so "risky" is a judgment call, not a saving.</div></div>
+    <h2>Waiting for you (${g.awaiting.length})</h2>${plans}
+  </div></div>`;
+}
+async function govPlan(id, decision) { try { await post('/governance/plans/' + encodeURIComponent(id), { decision }); toast(decision === 'approve' ? 'approved, build queued' : 'rejected'); render(true); } catch (e) { toast('failed: ' + e.message); } }
+async function govSet(patch) { try { await post('/governance/settings', patch); toast('saved'); render(true); } catch (e) { toast('failed: ' + e.message); } }
+function govFreeze() { if (confirm('Freeze all outward actions? Agents keep working locally, but no PRs, pushes or comments go out until you unfreeze.')) govSet({ POLICY_FREEZE: true }); }
 async function vActivity() { return `<h1>Activity</h1><div class="sub">Every stage, every agent step (💬 reasoning, 🔧 tool call), live.</div><div class="feed" data-feed="" style="max-height:calc(100vh - 140px)"></div>`; }
 async function vSettings() {
   const s = await api('/settings'); const S = s.settings;

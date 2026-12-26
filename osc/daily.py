@@ -19,7 +19,7 @@ import traceback
 from email.mime.text import MIMEText
 from pathlib import Path
 
-from . import config, db, log
+from . import config, db, log, policy
 from .housekeeping import PROJECT, apply_isolation, cleanup, report as disk_report
 
 STAGE = "daily"
@@ -56,8 +56,12 @@ def _gh_env() -> dict:
     return {**os.environ, "GH_TOKEN": config.github_token(), "GIT_TERMINAL_PROMPT": "0"}
 
 
-def _gh(*args: str, timeout: int = 120) -> tuple[int, str]:
+def _gh(*args: str, timeout: int = 120, policy_repo: str | None = None) -> tuple[int, str]:
+    d, refused = policy.gate_cmd(["gh", *args], policy_repo)   # governance layer 3: every GitHub write is checked
+    if refused:
+        return 1, refused
     r = subprocess.run(["gh", *args], capture_output=True, text=True, env=_gh_env(), timeout=timeout)
+    policy.record(d, policy_repo or policy.repo_of(args), r.returncode == 0)
     return r.returncode, (r.stdout + r.stderr).strip()
 
 
@@ -310,6 +314,10 @@ def build(opps: list[dict], budget_left: float, max_builds: int, min_free: float
                 continue
             started += 1
             ch = build_opportunity(o["id"])
+            if not ch.get("id"):                     # waiting for your approval of the plan, or rejected by you
+                done.append({"repo": o["repo"], "opportunity": o["id"], "status": ch["status"], "cost": 0, "title": o["title"],
+                             "error": ch.get("status_note", "")})
+                continue
             cid = ch["id"]
             row = db.row("SELECT status, cost_usd, pr_title FROM changes WHERE id=?", (cid,))
             cost = row["cost_usd"] or 0

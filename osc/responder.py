@@ -34,7 +34,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import config, db, log
+from . import config, db, log, policy
 from .analyzer import ensure_clone, osc_dir
 from .claude_runner import run_claude
 from .contributor import _contrib_text, _git, _retry_transient
@@ -101,9 +101,13 @@ def _epoch(s: str | None) -> float:
     return calendar.timegm(time.strptime(s[:19], "%Y-%m-%dT%H:%M:%S")) if s else 0.0
 
 
-def _gh(*args: str, timeout: int = 120) -> tuple[int, str]:
+def _gh(*args: str, timeout: int = 120, policy_repo: str | None = None) -> tuple[int, str]:
+    d, refused = policy.gate_cmd(["gh", *args], policy_repo)   # governance layer 3: every GitHub write is checked
+    if refused:
+        return 1, refused
     r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout,
                        env={**os.environ, "GH_TOKEN": config.github_token(), "GIT_TERMINAL_PROMPT": "0"})
+    policy.record(d, policy_repo or policy.repo_of(args), r.returncode == 0)
     return r.returncode, (r.stdout if r.returncode == 0 else (r.stderr or r.stdout)).strip()
 
 
@@ -317,7 +321,8 @@ def _sync_branch(path: Path, pr: dict, branch: str) -> str:
     return remote
 
 
-def _push(path: Path, head_repo: str, branch: str, old: str, force: bool) -> None:
+def _push(path: Path, head_repo: str, branch: str, old: str, force: bool, upstream: str | None = None) -> None:
+    d = policy.require("respond_push", upstream or head_repo)
     helper = '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
     cmd = ["git", "-c", "credential.helper=", "-c", f"credential.helper={helper}", "push"]
     if force:
@@ -325,6 +330,7 @@ def _push(path: Path, head_repo: str, branch: str, old: str, force: bool) -> Non
     cmd += [f"https://github.com/{head_repo}.git", f"HEAD:refs/heads/{branch}"]
     r = subprocess.run(cmd, cwd=str(path), capture_output=True, text=True, timeout=600,
                        env={**os.environ, "GH_TOKEN": config.github_token(), "GIT_TERMINAL_PROMPT": "0"})
+    policy.record(d, upstream or head_repo, r.returncode == 0)
     if r.returncode != 0:
         raise RuntimeError(f"push failed: {r.stderr[-300:].replace(config.github_token(), '***')}")
 
@@ -568,7 +574,7 @@ def handle(c: dict, pr: dict, items: list[dict], me: str, st: dict, draft: bool 
         # ---- outward-facing part: push, then say what was pushed
         head_repo = pr["headRepository"]["nameWithOwner"]
         if work["commits"]:
-            _push(path, head_repo, pr["headRefName"], old, force=not work["ff"])
+            _push(path, head_repo, pr["headRefName"], old, force=not work["ff"], upstream=c["repo"])
             log.ok(STAGE, f"#{num}: pushed {len(work['commits'])} commit(s) to {head_repo}:{pr['headRefName']}", repo=c["repo"])
         if data.get("pr_body") and data["pr_body"].strip() != (pr.get("body") or "").strip():
             body = _clean_reply(data["pr_body"])

@@ -20,7 +20,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import config, log
+from . import config, log, policy
 from .claude_runner import run_claude
 from .daily import PROJECT, send_digest
 
@@ -185,7 +185,9 @@ def run(dry: bool = False, only: str | None = None) -> dict:
             _git(d, "reset", "-q", "--hard", old)
             return rec
         helper = '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
+        dec = policy.require("maintain_push", f"stanleys12/{name}")
         r = _sh(["git", "-c", f"credential.helper={helper}", "push", "-q", "origin", "HEAD:main"], d, env=_gh_env())
+        policy.record(dec, f"stanleys12/{name}", r.returncode == 0)
         if r.returncode != 0:
             raise RuntimeError(f"push failed: {r.stderr[-300:].replace(config.github_token(), '***')}")
         rec.update(changed=True, commit=_git(d, "log", "-1", "--format=%h %s").strip())
