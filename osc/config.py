@@ -150,6 +150,7 @@ DEFAULTS = {
     "BUILDER_MAX_TURNS": 200,
     "REVIEWER_MAX_TURNS": 40,
     "MAX_REVIEW_ROUNDS": 3,       # builder <-> reviewer iterations
+    "HARNESS_MODE": "enforce",    # hook harness on every agent (osc/harness.py): enforce | audit (log only) | off
     "AI_COAUTHOR_TRAILER": True,  # keep Claude Code's Co-authored-by trailer (disclosure); False strips it
     "MIN_QUALITY_SCORE": 85,      # AI-pattern lint gate (0-100); below this a change cannot become 'ready'
     "MIN_DIFF_LINES": 25,         # below this a change is "trivial" and gets flagged
