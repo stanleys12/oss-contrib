@@ -161,6 +161,13 @@ DEFAULTS = {
     "PLAN_AUTO_MIN_CONFIDENCE": 0.7,  # risky mode: below this scout confidence, ask first
     "PLAN_AUTO_MIN_ACCEPT": 0.55,     # risky mode: below this accept likelihood, ask first
     "PLAN_APPROVAL_KINDS": [],        # risky mode: kinds that always ask first, e.g. ["feature"]
+    # governance layer 4 (agent teams)
+    "REVIEW_PANEL": ["correctness", "maintainer", "craft"],  # parallel specialist reviewers; [] = one generalist reviewer
+    "PANEL_REVIEWER_BUDGET_USD": 2.0,   # per panel member per round (a single reviewer gets REVIEWER_BUDGET_USD)
+    "FINISHER": True,             # a narrow specialist removes lint findings after the builder (reverted if it breaks a test)
+    "FINISHER_MODEL": "sonnet",
+    "FINISHER_BUDGET_USD": 2.0,
+    "FINISHER_MAX_TURNS": 60,
     "HARNESS_MODE": "enforce",    # hook harness on every agent (osc/harness.py): enforce | audit (log only) | off
     "AI_COAUTHOR_TRAILER": True,  # keep Claude Code's Co-authored-by trailer (disclosure); False strips it
     "MIN_QUALITY_SCORE": 85,      # AI-pattern lint gate (0-100); below this a change cannot become 'ready'

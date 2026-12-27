@@ -83,3 +83,20 @@ COMPLIANCE_SCHEMA = {
     },
     "required": ["items", "blockers", "merge_likelihood", "live_changes", "summary"],
 }
+
+
+# governance layer 4 (agent teams): the finisher, a narrow specialist that removes lint findings after the builder
+FINISH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "fixed": {"type": "array", "items": {"type": "string"}, "description": "One line per finding removed."},
+        "skipped": {"type": "array", "items": {"type": "object", "properties": {"finding": {"type": "string"}, "reason": {"type": "string"}},
+                                                 "required": ["finding", "reason"]}},
+        "pr_title": {"type": "string"},
+        "pr_body": {"type": "string"},
+        "tests": {"type": "array", "items": {"type": "object", "properties": {"command": {"type": "string"}, "result": {"type": "string"}},
+                                               "required": ["command", "result"]}},
+        "summary": {"type": "string"},
+    },
+    "required": ["fixed", "skipped", "pr_title", "pr_body", "tests", "summary"],
+}

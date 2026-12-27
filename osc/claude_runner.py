@@ -133,10 +133,13 @@ def run_claude(prompt: str, cwd: Path, *, model: str, max_turns: int, stage: str
         log.error(stage, f"claude not started: {res.error}", repo=repo)
         return res
     lock = cwd / ".osc_agent_lock"
-    try:
-        lock.write_text(f"{stage} {os.getpid()} {int(t0)}\n")
-    except Exception:
-        lock = None
+    if held_lock(lock):
+        lock = None                          # someone else (e.g. a review panel) holds it and will release it
+    else:
+        try:
+            lock.write_text(f"{stage} {os.getpid()} {int(t0)}\n")
+        except Exception:
+            lock = None
     tp = transcript_path or (config.LOGS_DIR / f"claude-{stage}-{int(t0)}.jsonl")
     res.transcript_path = str(tp)
     log.info(stage, f"claude start model={model} max_turns={max_turns} cwd={cwd.name}", repo=repo,
@@ -205,6 +208,21 @@ def run_claude(prompt: str, cwd: Path, *, model: str, max_turns: int, stage: str
     lvl(stage, f"claude done ok={res.ok} turns={res.turns} cost=${res.cost_usd:.2f} {res.duration_s}s"
         + (f" err={res.error[:200]}" if res.error else ""), repo=repo)
     return res
+
+
+def held_lock(lock: Path) -> bool:
+    """True if a live process holds this clone's agent lock ("stage pid t0"); a dead holder's lock is stale."""
+    try:
+        pid = int(lock.read_text().split()[1])
+    except Exception:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
 
 
 def _enforce_contract(res: ClaudeResult, schema: dict, *, stage: str, repo: str | None, cwd: Path, model: str,

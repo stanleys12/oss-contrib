@@ -17,7 +17,7 @@ from pathlib import Path
 from . import config, db, log
 from .analyzer import assert_workspace_free, ensure_clone, live_path, osc_dir, workspace_path, _default_branch, _run
 from .claude_runner import run_claude
-from . import contracts
+from . import contracts, teams
 from .quality import format_findings, lint_change
 from .schemas import BUILD_SCHEMA, OPPORTUNITIES_SCHEMA, REVIEW_SCHEMA
 
@@ -132,7 +132,9 @@ def run_builder(opp: dict, repo: dict, path: Path, out: Path, branch: str, feedb
 
 
 def run_reviewer(opp: dict, repo: dict, path: Path, out: Path, branch: str, base: str, build: dict, diff: str, rnd: int, model: str,
-                 quality: dict | None = None, verification: dict | None = None) -> tuple[dict, float]:
+                 quality: dict | None = None, verification: dict | None = None, lens: str | None = None) -> tuple[dict, float]:
+    from .teams import lens_text
+    tag = f"{rnd}_{lens}" if lens else str(rnd)
     tests = "\n".join(f"- `{t.get('command')}` → {t.get('result')}" for t in (build.get("tests_run") or [])) or "(none reported)"
     trimmed = diff if len(diff) < 120_000 else diff[:120_000] + "\n... (diff truncated; read files for the rest)"
     p = contracts.fill((config.PROMPTS_DIR / "reviewer.md").read_text(), {
@@ -142,20 +144,21 @@ def run_reviewer(opp: dict, repo: dict, path: Path, out: Path, branch: str, base
         "__VERIFICATION__": contracts.format_verification(verification or {}),
         "__LIMITATIONS__": build.get("limitations"), "__PR_BODY__": str(build.get("pr_body") or "")[:8000] or None,
         "__DIFF__": trimmed, "__CONTRIBUTING__": _contrib_text(repo), "__TEST_HINT__": _test_hint(path),
-        "__OSC_DIR__": str(out), "__ROUND__": str(rnd),
+        "__OSC_DIR__": str(out), "__ROUND__": tag, "__LENS__": lens_text(lens),
     })
     res = run_claude(
-        p, path, model=model, max_turns=config.setting("REVIEWER_MAX_TURNS"), stage="review", repo=opp["repo"],
-        json_schema=REVIEW_SCHEMA, max_budget_usd=float(config.setting("REVIEWER_BUDGET_USD")), transcript_path=out / f"reviewer_{rnd}.jsonl", timeout_s=2400,
+        p, path, model=model, max_turns=config.setting("REVIEWER_MAX_TURNS"), stage=f"review-{lens}" if lens else "review", repo=opp["repo"],
+        json_schema=REVIEW_SCHEMA, max_budget_usd=float(config.setting("PANEL_REVIEWER_BUDGET_USD" if lens else "REVIEWER_BUDGET_USD")),
+        transcript_path=out / f"reviewer_{tag}.jsonl", timeout_s=2400,
         allowed_tools=["Read", "Grep", "Glob", "LS", "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)", "Bash(git grep:*)",
                        "Bash(git blame:*)", "Bash(gh pr:*)", "Bash(gh issue:*)", "Bash(gh search:*)", "Bash(python:*)", "Bash(python3:*)",
                        "Bash(pytest:*)", "Bash(.venv/bin/*)", "Bash(npm test:*)", "Bash(npx:*)", "Bash(cargo test:*)", "Bash(go test:*)",
                        "Bash(cat:*)", "Bash(ls:*)", "Bash(grep:*)", "Bash(rg:*)", f"Write({out}/*)"],
     )
-    data = res.structured or contracts.load_file(out / f"review_round_{rnd}.json", REVIEW_SCHEMA) or {}
+    data = res.structured or contracts.load_file(out / f"review_round_{tag}.json", REVIEW_SCHEMA) or {}
     if not isinstance(data, dict) or "verdict" not in data:
         data = {"verdict": "revise", "score": 0, "required_fixes": [f"reviewer failed to produce a verdict: {res.error[:200]}"],
-                "strengths": [], "suggestions": [], "maintainer_perspective": ""}
+                "strengths": [], "suggestions": [], "maintainer_perspective": "", "_failed": True}
     return data, res.cost_usd
 
 
@@ -267,7 +270,23 @@ def build_opportunity(opp_id: str, model: str | None = None, reviewer_model: str
             (out / f"quality_round_{rnd}.json").write_text(json.dumps(quality, indent=2))
             log.info(STAGE, f"AI-pattern lint round {rnd}: score {quality['score']}/100 ({quality['verdict']}) {quality['counts']}", repo=opp["repo"],
                      data={"findings": quality["findings"][:20]})
-            review, rcost = _retry_transient(lambda: run_reviewer(opp, repo, path, out, branch, base_sha, build, diff, rnd, reviewer_model, quality, verification), f"reviewer round {rnd}", opp["repo"])
+            if config.setting("FINISHER") and teams.needs_finish(quality):     # governance layer 4: the craft specialist
+                fin = teams.finish(opp, repo, path, out, branch, base_sha, head_sha, build, quality, verification, rnd)
+                total_cost += fin["cost"]
+                change["handoff"].setdefault("finisher", []).append(fin["record"])
+                if fin["accepted"]:
+                    head_sha, quality, verification = fin["head_sha"], fin["quality"], fin["verification"]
+                    build["pr_title"], build["pr_body"] = fin["pr_title"], fin["pr_body"]
+                    diff = _git(path, "diff", f"{base_sha}...{head_sha}")
+                    stats = _diff_stats(diff)
+                    change.update({"head_sha": head_sha, "diff": diff, "diff_stats": stats, "pr_title": fin["pr_title"],
+                                   "pr_body": fin["pr_body"], "quality": quality, "files_changed": verification["files_changed"] or stats["files"]})
+                    change["handoff"]["verification"] = {k: v for k, v in verification.items() if k != "tests"} | {
+                        "tests": [{k: v for k, v in t.items() if k != "tail"} for t in verification["tests"]]}
+                    (out / f"quality_round_{rnd}.json").write_text(json.dumps(quality, indent=2))
+                change["cost_usd"] = round(total_cost, 3)
+                db.upsert("changes", change, "id")
+            review, rcost = _retry_transient(lambda: teams.review(opp, repo, path, out, branch, base_sha, build, diff, rnd, reviewer_model, quality, verification), f"reviewer round {rnd}", opp["repo"])
             total_cost += rcost
             change.update({"review": review, "review_score": review.get("score"), "review_verdict": review.get("verdict"),
                            "cost_usd": round(total_cost, 3), "status": "reviewed", "updated_at": time.time()})
@@ -415,7 +434,7 @@ def rereview_change(cid: str) -> dict:
         q = lint_change(path, c["base_sha"], head, c["pr_title"] or "", c["pr_body"] or "", ai_policy=str((repo.get("raw") or {}).get("ai_policy") or ""))
         rnd = int(c.get("review_round") or 0) + 1
         build = {k: c.get(k) for k in ("pr_title", "pr_body", "summary", "why", "tests_run", "limitations")}
-        review, cost = run_reviewer(opp, repo, path, out, c["branch"], c["base_sha"], build, diff, rnd, config.setting("REVIEWER_MODEL"), q)
+        review, cost = teams.review(opp, repo, path, out, c["branch"], c["base_sha"], build, diff, rnd, config.setting("REVIEWER_MODEL"), q)
         ok = review.get("verdict") == "approve" and q["score"] >= config.setting("MIN_QUALITY_SCORE")
         status = "ready" if ok else ("rejected" if review.get("verdict") == "reject" else "needs_work")
         if c["status"] in ("prepared", "submitted") and ok:
@@ -460,7 +479,7 @@ def revise_change(cid: str, model: str | None = None) -> dict:
         q2 = lint_change(path, c["base_sha"], head, pr_title or "", pr_body or "", ai_policy=str((repo.get("raw") or {}).get("ai_policy") or ""))
         build2 = {"pr_title": pr_title, "pr_body": pr_body, "summary": build.get("summary") or c["summary"], "why": build.get("why") or c["why"],
                   "tests_run": build.get("tests_run") or c["tests_run"], "limitations": build.get("limitations") or c["limitations"]}
-        review2, rcost = run_reviewer(opp, repo, path, out, c["branch"], c["base_sha"], build2, diff, rnd, config.setting("REVIEWER_MODEL"), q2)
+        review2, rcost = teams.review(opp, repo, path, out, c["branch"], c["base_sha"], build2, diff, rnd, config.setting("REVIEWER_MODEL"), q2)
         ok = review2.get("verdict") == "approve" and q2["score"] >= config.setting("MIN_QUALITY_SCORE")
         status = "ready" if ok else ("rejected" if review2.get("verdict") == "reject" else "needs_work")
         handoff = c.get("handoff") or {}

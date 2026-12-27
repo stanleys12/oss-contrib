@@ -23,7 +23,7 @@ def setup(engine_db, git_repo, tmp_path, monkeypatch):
     monkeypatch.setattr(contributor.time, "sleep", lambda s: None)
     seen = {"reviews": [], "builds": 0}
 
-    def reviewer(opp, repo, path, out, branch, base, build, diff, rnd, model, quality=None, verification=None):
+    def reviewer(opp, repo, path, out, branch, base, build, diff, rnd, model, quality=None, verification=None, lens=None):
         seen["reviews"].append(verification)
         return {"verdict": "approve", "score": 9, "required_fixes": [], "slop_findings": [], "strengths": [],
                 "suggestions": [], "maintainer_perspective": "looks fine"}, 0.1

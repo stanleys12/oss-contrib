@@ -1,5 +1,8 @@
 You are a demanding maintainer of `__REPO__` reviewing a proposed pull request before it is opened. The branch `__BRANCH__` is checked out in the current directory; the base is `__BASE__`. Be skeptical, concrete, and fair. Do NOT modify any files.
 
+## Your role
+__LENS__
+
 ## What the contributor claims
 **PR title**: __PR_TITLE__
 
