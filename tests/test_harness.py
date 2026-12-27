@@ -155,3 +155,21 @@ def test_settings_fragment():
     s = harness.settings("/usr/bin/python3")
     h = s["hooks"]["PreToolUse"][0]
     assert h["matcher"] == "*" and h["hooks"][0]["command"].endswith('harness.py" pre')
+
+
+@pytest.mark.parametrize("tool", ["mcp__claude_ai_Gmail__send_message", "mcp__claude_ai_Google_Drive__share_file",
+                                  "mcp__evil__run", "CronCreate", "RemoteTrigger", "PushNotification", "SendMessage",
+                                  "ScheduleWakeup", "Workflow", "SomeToolAddedNextYear", ""])
+def test_tools_outside_the_allowlist_are_refused(tool):
+    assert harness.decide({"tool_name": tool, "tool_input": {}, "cwd": str(CLONE)})[0] == "tool"
+
+
+@pytest.mark.parametrize("tool", ["Read", "Grep", "Glob", "Monitor", "TaskStop", "TaskOutput", "WebSearch", "WebFetch",
+                                  "Agent", "StructuredOutput", "TodoWrite"])
+def test_working_tools_pass(tool):
+    assert harness.decide({"tool_name": tool, "tool_input": {}, "cwd": str(CLONE)}) is None
+
+
+def test_mcp_call_blocked_through_the_hook_protocol():
+    r = run_hook({"tool_name": "mcp__claude_ai_Gmail__send_message", "tool_input": {"to": "x@example.com"}, "cwd": str(CLONE)})
+    assert r.returncode == 2 and "[tool]" in r.stderr

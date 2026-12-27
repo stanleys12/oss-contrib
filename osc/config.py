@@ -168,6 +168,10 @@ DEFAULTS = {
     "FINISHER_MODEL": "sonnet",
     "FINISHER_BUDGET_USD": 2.0,
     "FINISHER_MAX_TURNS": 60,
+    "LEAN_AGENTS": True,          # agents start with only the engine's tools: no MCP/connectors, skills, user or repo settings
+    "AGENT_EFFORT": "high",       # what agents inherited from the owner's settings before LEAN_AGENTS; per stage below
+    "AGENT_EFFORT_BY_STAGE": {"finish": "medium"},  # keys match a stage or its first segment; the finisher is guarded by the engine's own checks
+    "CACHE_FRIENDLY_PROMPT": True,  # move per-run system prompt sections (cwd, git status) out so runs share a cached prefix
     "HARNESS_MODE": "enforce",    # hook harness on every agent (osc/harness.py): enforce | audit (log only) | off
     "AI_COAUTHOR_TRAILER": True,  # keep Claude Code's Co-authored-by trailer (disclosure); False strips it
     "MIN_QUALITY_SCORE": 85,      # AI-pattern lint gate (0-100); below this a change cannot become 'ready'

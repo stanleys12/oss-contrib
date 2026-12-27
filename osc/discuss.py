@@ -259,7 +259,7 @@ def triage(cands: list[dict], st: dict) -> tuple[list[dict], float]:
         items = "\n\n".join(f"### {k + 1}. [{d['repository']['nameWithOwner']}] {d['title']}\n{_clip(d.get('body') or '', 1200)}" for k, d in enumerate(batch))
         res = run_claude(TRIAGE_PROMPT.replace("__ITEMS__", items), PROJECT, model=config.setting("DISCUSS_TRIAGE_MODEL"), max_turns=3,
                          stage="discuss-triage", repo=None, json_schema=TRIAGE_SCHEMA, max_budget_usd=0.3, timeout_s=300,
-                         disallowed_tools=["Bash", "Read", "Grep", "Glob", "LS", "Edit", "Write", "WebFetch", "WebSearch", "Task", "NotebookEdit"])
+                         disallowed_tools=["Bash", "Read", "Grep", "Glob", "LS", "Edit", "Write", "WebFetch", "WebSearch", "Task", "NotebookEdit"], tools=[])
         cost += res.cost_usd
         v = res.structured
         verdicts = {int(x.get("n", 0)): x for x in ((v or {}).get("verdicts") or []) if isinstance(x, dict)}

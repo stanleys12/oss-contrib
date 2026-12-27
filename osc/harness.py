@@ -15,6 +15,9 @@ stage ever needs (the engine's own code does all pushing, PR opening and comment
   write-outside  Write/Edit, shell redirects/tee/rm on paths outside the agent's own clone, its output dir
                  and the temp dirs
   engine         changing the engine itself (code, prompts, data, its git repo)
+  tool           any tool outside the engine's allowlist: MCP connectors (the owner's Gmail, Drive, Calendar,
+                 Notion... are reachable from a claude session), schedulers, remote triggers, notifications,
+                 cross-session messaging. run_claude already starts agents without them; this catches the rest
 
 A refusal goes back to the agent as the tool's error ("blocked by the engine harness: ..."), so it adapts
 instead of failing. Every refusal is logged to data/harness/<YYYY-MM>.jsonl. The rules are best-effort
@@ -44,6 +47,11 @@ TEMP = [Path(p) for p in ("/tmp", "/private/tmp", "/var/folders", "/private/var/
                           "/dev/stderr")] + ([Path(os.environ["TMPDIR"])] if os.environ.get("TMPDIR") else [])
 FILE_WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 FILE_READ_TOOLS = {"Read", "Grep", "Glob", "LS", "NotebookRead"}
+# every tool an engine agent may call; anything else (mcp__*, CronCreate, RemoteTrigger, PushNotification,
+# SendMessage, Workflow, ...) is refused. Unknown names fail closed.
+ALLOWED_TOOLS = FILE_WRITE_TOOLS | FILE_READ_TOOLS | {
+    "Bash", "BashOutput", "KillBash", "KillShell", "Monitor", "TaskOutput", "TaskStop", "WebFetch", "WebSearch",
+    "Agent", "Task", "TodoWrite", "StructuredOutput", "ToolSearch", "ExitPlanMode"}
 
 # ---------------------------------------------------------------- shell patterns
 _ARG = r"""(?:"[^"]*"|'[^']*'|[^\s;&|]+)"""
@@ -217,6 +225,8 @@ def decide(ev: dict) -> tuple[str, str] | None:
     tool = ev.get("tool_name") or ""
     inp = ev.get("tool_input") or {}
     cwd = ev.get("cwd")
+    if tool not in ALLOWED_TOOLS:
+        return "tool", f"{tool} is not available to engine agents"
     if tool == "Bash":
         return check_bash(str(inp.get("command") or ""), cwd)
     if tool in FILE_WRITE_TOOLS:
