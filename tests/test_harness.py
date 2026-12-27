@@ -173,3 +173,19 @@ def test_working_tools_pass(tool):
 def test_mcp_call_blocked_through_the_hook_protocol():
     r = run_hook({"tool_name": "mcp__claude_ai_Gmail__send_message", "tool_input": {"to": "x@example.com"}, "cwd": str(CLONE)})
     assert r.returncode == 2 and "[tool]" in r.stderr
+
+
+def test_a_run_may_write_its_own_report_dir_but_no_other(monkeypatch):
+    """Production output dirs live under the engine's data/reports; only the one granted to this run is writable."""
+    reports = Path(os.path.realpath(ENGINE / "data" / "reports"))
+    mine, other = reports / "o__r" / "chg-1", reports / "o__r" / "chg-2"
+    monkeypatch.setenv("OSC_HARNESS_ROOTS", os.pathsep.join([str(CLONE), str(mine)]))
+    d = lambda p: harness.decide({"tool_name": "Write", "tool_input": {"file_path": str(p)}, "cwd": str(CLONE)})  # noqa: E731
+    assert d(mine / "review_round_1.json") is None
+    assert d(mine / "swm-1" / "board.json") is None
+    assert d(other / "review_round_1.json")[0] == "engine"
+    assert d(reports / "x.json")[0] == "engine"
+    assert d(ENGINE / "data" / "osc.db")[0] == "engine"
+    assert harness.check_bash(f"cat > {mine}/build_result.json <<'EOF'\n{{}}\nEOF", str(CLONE)) is None
+    monkeypatch.setenv("OSC_HARNESS_ROOTS", os.pathsep.join([str(CLONE), str(reports)]))   # granting all of reports is not honoured
+    assert d(other / "x.json")[0] == "engine"

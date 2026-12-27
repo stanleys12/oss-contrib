@@ -118,7 +118,9 @@ def _under(p: Path, base: Path) -> bool:
 
 
 def _engine_protected(p: Path) -> bool:
-    """The engine's own code/data/repo. Its workspace (the clones agents work in) is not protected."""
+    """The engine's own code/data/repo. Its workspace (the clones agents work in) is not protected, and neither is
+    a run's own output dir under data/reports when run_claude granted it as a root (build_result.json,
+    review_round_N.json, ...): without that, every result-file fallback was refused."""
     eng = Path(os.path.realpath(ENGINE))
     if not _under(p, eng):
         return False
@@ -126,6 +128,9 @@ def _engine_protected(p: Path) -> bool:
         w = Path(os.path.realpath(eng / ws))
         if _under(p, w):
             return False
+    reports = Path(os.path.realpath(eng / "data" / "reports"))
+    if _under(p, reports) and any(_under(p, r) and _under(r, reports) and r != reports for r in _roots()):
+        return False
     return True
 
 
