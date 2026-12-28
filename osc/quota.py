@@ -55,8 +55,8 @@ def _met(day: str) -> list[str]:
 
 
 def salvage(day: str, limit: int = 3) -> str | None:
-    """One more revision round (opus) on recent near-misses in openable repos."""
-    from .contributor import revise_change, prepare_submission
+    """The rescue swarm (osc/swarm.py; one more builder round if SWARM_SALVAGE is off) on recent near-misses in openable repos."""
+    from .contributor import prepare_submission
     from .compliance import check_change
     from .opener import open_quota, blocker
     rows = db.rows("SELECT * FROM changes WHERE status='needs_work' AND created_at>? AND review_score>=6 "
@@ -77,9 +77,10 @@ def salvage(day: str, limit: int = 3) -> str | None:
         tried += 1
         log.info(STAGE, f"salvage {c['id']} {c['repo']} (review {c['review_score']})")
         try:
-            r = revise_change(c["id"], model=config.setting("BUILDER_MODEL"))
+            from .swarm import salvage_pass
+            r = salvage_pass(c["id"])
             cost = float(r.get("cost") or 0)
-            if r.get("status") == "ready":
+            if r.get("status") == "ready" and not r.get("hold"):
                 prepare_submission(c["id"])
                 comp = check_change(c["id"], agent=True)
                 cost += float(comp.get("cost_usd") or 0)

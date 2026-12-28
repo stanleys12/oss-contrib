@@ -36,7 +36,7 @@ def _git(path: Path, *args, check=True) -> str:
     return r.stdout
 
 
-_LEFTOVER_SKIP = re.compile(r"(^|/)(\.venv|venv|node_modules|build[^/]*|_build|dist|target|\.tox|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|cmake-build-[^/]*)(/|$)|\.(log|o|a|so|dylib|pyc)$")
+_LEFTOVER_SKIP = re.compile(r"(^|/)(\.venv|venv|node_modules|build[^/]*|_build|dist|target|\.tox|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|cmake-build-[^/]*)(/|$)|\.(log|o|a|so|dylib|pyc)$|(^|/)\.osc_agent_lock$")
 
 
 def _stage_leftovers(path: Path) -> bool:
@@ -400,8 +400,10 @@ def prepare_submission(change_id: str) -> dict:
     if ch["status"] == "submitted":
         db.update("changes", "id", change_id, {"fork_url": fork_url, "status_note": "branch re-pushed; open PR updated", "updated_at": time.time()})
     else:
-        db.update("changes", "id", change_id, {"status": "prepared", "fork_url": fork_url, "status_note": "branch pushed to fork; PR not opened",
-                                               "updated_at": time.time()})
+        old = ch.get("status_note") or ""
+        hold = old[old.rfind("HOLD:"):] if "HOLD:" in old else ""
+        db.update("changes", "id", change_id, {"status": "prepared", "fork_url": fork_url, "updated_at": time.time(),
+                                               "status_note": "branch pushed to fork; PR not opened" + (f"\n{hold}" if hold else "")})
         db.update("opportunities", "id", ch["opportunity_id"], {"status": "prepared", "updated_at": time.time()})
     log.ok("prepare", f"branch {ch['branch']} pushed to {fork_url}; run the printed gh command to open the PR", repo=ch["repo"],
            data={"command": cmd})

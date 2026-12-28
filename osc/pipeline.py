@@ -91,6 +91,9 @@ def run_job(job: dict) -> dict:
         return revise_change(target, params.get("model"))
     if kind == "rereview":
         return rereview_change(target)
+    if kind == "rescue":
+        from .swarm import rescue
+        return rescue(target, params.get("budget"))
     if kind == "comply":
         from .compliance import check_change
         r = check_change(target)

@@ -269,6 +269,7 @@ async function vChangeDetail(id) {
       <div class="row"><button class="primary" onclick="runJob('prepare','${c.id}',{})" ${['ready', 'needs_work', 'reviewed', 'prepared'].includes(c.status) ? '' : 'disabled'}>${prepared ? 'Re-push to fork' : 'Prepare: fork + push branch'}</button>
       ${prepared ? `<a class="btn" target="_blank" href="${c.fork_url}/tree/${encodeURIComponent(c.branch)}">open branch on fork</a>` : ''}
       <button onclick="runJob('revise','${c.id}',{})" title="Builder applies the reviewer's required fixes + lint findings, then lint + review run again">Revise (apply review feedback)</button>
+      <button onclick="runJob('rescue','${c.id}',{})" ${c.rescuable ? `disabled title="${esc(c.rescuable)}"` : 'title="A triage agent turns every open finding into a task board; a developer, a writer and a checker work it in parallel; the review panel is the gate. Things only you can do become a HOLD checklist."'}>Rescue with the swarm</button>
       <button onclick="runJob('rereview','${c.id}',{})">Re-review only</button>
       <button onclick="markSubmitted('${c.id}')">Mark as submitted (paste PR URL)</button>
       <button class="danger" onclick="post('/changes/${c.id}/status',{status:'rejected',note:'rejected by user'}).then(()=>render())">Discard</button></div>
@@ -291,10 +292,11 @@ async function vChangeDetail(id) {
       <div class="card"><h3>Deterministic checks (${det.length})</h3><table><tr><th></th><th>rule</th><th>evidence</th><th>fix</th></tr>${det.map(row).join('')}</table></div>
       <div class="card"><h3>Repo-rule audit by the compliance agent (${(ag.items || []).length})</h3><table><tr><th></th><th>rule</th><th>evidence</th><th>fix</th></tr>${(ag.items || []).map(row).join('')}</table></div>`; },
     pr: () => `<div class="card"><h3>PR title <span class="copy" onclick="copy(${JSON.stringify(c.pr_title || '')})">copy</span></h3><pre>${esc(c.pr_title)}</pre><h3>PR body <span class="copy" onclick="copy(${JSON.stringify(c.pr_body || '')})">copy</span></h3><pre>${esc(c.pr_body)}</pre></div>${submit()}`,
+    swarm: () => swarmTab(c),
     log: () => `<div class="card"><h3>Agent activity for ${esc(c.repo)}</h3><div class="feed" data-feed="${esc(c.repo)}"></div><div class="small" style="margin-top:6px">Full transcripts: ${(c.artifacts || []).filter(a => a.endsWith('.jsonl') || a.endsWith('.json')).map(a => `<a href="/api/artifact/${c.repo}/${c.id}/${a}" target="_blank">${a}</a>`).join(' · ')}</div></div>` };
   return `<div class="row"><a href="#/changes">← changes</a></div><h1>${esc(c.pr_title || c.branch)}</h1><div class="sub"><a href="#/repos/${c.repo}">${esc(c.repo)}</a> · branch <code>${esc(c.branch)}</code> · ${badge(c.status)} ${c.status_note ? `· ${esc(c.status_note)}` : ''} · ${badge(o.kind)} · builder ${esc(c.model)} · $${c.cost_usd ?? 0}</div>
   <div class="steps">${stepsHtml}</div>
-  <div class="tabs">${tab('why', 'Why')}${tab('diff', `Diff (${st.total || 0} lines, ${(st.files || []).length} files)`)}${tab('tests', 'Tests')}${tab('review', `Review ${rv.score != null ? rv.score + '/10' : ''}`)}${tab('quality', `AI-lint ${c.quality?.score ?? ''}`)}${tab('comply', `Compliance ${c.compliance?.merge_likelihood != null ? c.compliance.merge_likelihood + '/10' : ''}`)}${tab('pr', 'PR & submit')}${tab('log', 'Agent log')}</div>${body[chgTab]()}`;
+  <div class="tabs">${tab('why', 'Why')}${tab('diff', `Diff (${st.total || 0} lines, ${(st.files || []).length} files)`)}${tab('tests', 'Tests')}${tab('review', `Review ${rv.score != null ? rv.score + '/10' : ''}`)}${tab('swarm', `Swarm${(c.swarm_runs || []).length ? ' (' + c.swarm_runs.length + ')' : ''}`)}${tab('quality', `AI-lint ${c.quality?.score ?? ''}`)}${tab('comply', `Compliance ${c.compliance?.merge_likelihood != null ? c.compliance.merge_likelihood + '/10' : ''}`)}${tab('pr', 'PR & submit')}${tab('log', 'Agent log')}</div>${body[chgTab]()}`;
 }
 function prefilledPrUrl(c) { const me = c.fork_url.split('/').slice(-2)[0]; const base = c.repo_meta?.raw?.default_branch || 'main'; const [owner, name] = c.repo.split('/');
   return `https://github.com/${owner}/${name}/compare/${base}...${me}:${name}:${encodeURIComponent(c.branch)}?expand=1&title=${encodeURIComponent(c.pr_title || '')}&body=${encodeURIComponent(c.pr_body || '')}`; }
@@ -344,7 +346,7 @@ async function vGovernance() {
   const denied = g.denied.length ? `<table>${g.denied.map(d => `<tr><td class="small">${fmtT(d.ts)}</td><td>${badge(d.name)}</td><td class="small">${esc(d.repo)}</td><td class="small">${esc(d.note)}</td></tr>`).join('')}</table>` : '<span class="muted">nothing refused yet</span>';
   const hb = g.harness_blocks.length ? `<table>${g.harness_blocks.map(h => `<tr><td class="small">${fmtT(h.ts)}</td><td>${badge(h.rule)}</td><td class="small">${esc(h.stage)} ${esc(h.repo)}</td><td class="mono small">${esc(String(h.input).slice(0, 140))}</td></tr>`).join('')}</table>` : '<span class="muted">no agent tool calls blocked this month</span>';
   const shown = g.actions.filter(a => a.today || ['open_pr', 'reply_comment', 'discussion_comment', 'push_branch'].includes(a.action));
-  return `<h1>Governance</h1><div class="sub">Three layers keep the agents predictable: <b>contracts</b> (every handoff validated, the builder's claims re-checked), the <b>hook harness</b> (what an agent may do while it runs: ${esc(g.harness_mode)}), and this <b>policy checkpoint</b> (what the engine may do, and when you decide).</div>
+  return `<h1>Governance</h1><div class="sub">Layers that keep the agents predictable: <b>contracts</b> (every handoff validated, the builder's claims re-checked), the <b>hook harness</b> (what an agent may do while it runs: ${esc(g.harness_mode)}), this <b>policy checkpoint</b> (what the engine may do, and when you decide), and bounded <b>agent teams</b> (the review panel, the lint finisher and the rescue swarm).</div>
   <div class="grid2"><div>
     <div class="card"><h3>Today</h3><div>Agent spend ${bar(g.spend_today, g.spend_cap)} <b>$${g.spend_today.toFixed(2)}</b> of $${g.spend_cap.toFixed(0)} engine-wide cap</div>
       <div style="margin-top:8px">Outward actions: ${g.frozen ? `<b style="color:var(--err)">frozen</b> (nothing leaves this machine) <button class="sm" onclick="govSet({POLICY_FREEZE:false})">Unfreeze</button>` : `allowed <button class="sm" onclick="govFreeze()">Freeze</button>`}</div>
@@ -352,11 +354,21 @@ async function vGovernance() {
       <table style="margin-top:8px">${shown.map(a => `<tr><td>${esc(a.action)}</td><td>${bar(a.today, a.cap)}</td><td class="small">${a.today} / ${a.cap}</td></tr>`).join('')}</table></div>
     <div class="card"><h3>Refused by policy</h3>${denied}</div>
     <div class="card"><h3>Blocked by the hook harness</h3>${hb}</div>
+    <div class="card"><h3>Rescue swarm runs</h3>${(g.swarm_runs || []).length ? `<table>${g.swarm_runs.map(r => `<tr><td class="small">${fmtT(r.started_at)}</td><td><a href="#/changes/${esc(r.change_id)}/swarm">${esc(r.repo)}</a></td><td>${badge(r.outcome || 'running', r.outcome === 'ready' ? 'ready' : r.outcome ? 'needs_work' : 'building')}</td><td class="small">$${(+r.cost_usd || 0).toFixed(2)} · ${r.waves} wave(s) · ${esc(Object.entries(r.board || {}).map(([k, v]) => v + ' ' + k).join(', '))}</td></tr>`).join('')}</table>` : '<span class="muted">no rescues yet; the daily salvage pass and the change page\'s "Rescue with the swarm" button start one</span>'}</div>
   </div><div>
     <div class="card"><h3>Plan approval</h3><div class="small">Ask you before spending money on a build. ${mode('off', 'Off')} ${mode('risky', 'Risky plans only')} ${mode('all', 'Every plan')}</div>
       <div class="small muted" style="margin-top:6px">Past data: the scout's confidence did not predict which builds succeeded (30% vs 31%), so "risky" is a judgment call, not a saving.</div></div>
     <h2>Waiting for you (${g.awaiting.length})</h2>${plans}
   </div></div>`;
+}
+function swarmTab(c) {
+  const runs = c.swarm_runs || [];
+  if (!runs.length) return `<div class="empty">No swarm has worked on this change.${c.rescuable ? ' ' + esc(c.rescuable) + '.' : ' Use "Rescue with the swarm" on the PR tab.'}</div>`;
+  const col = { verified: 'ready', done: 'built', human: 'needs_work', stuck: 'rejected', dropped: 'closed', open: '', claimed: 'building', checking: 'building', unverified: 'needs_work' };
+  return runs.map(r => `<div class="card"><h3>${esc(r.id)} · ${badge(r.outcome || 'running', r.outcome === 'ready' ? 'ready' : 'needs_work')} · $${(+r.cost_usd || 0).toFixed(2)} of $${(+r.budget_usd || 0).toFixed(2)} · ${r.waves} wave(s) · ${fmtT(r.started_at)}</h3>
+    <div class="small">${esc(r.note || '')}</div>
+    <table style="margin-top:8px"><tr><th>#</th><th>kind</th><th>status</th><th>task</th><th>from</th><th>notes</th></tr>${(r.tasks || []).map(t => `<tr><td>${t.id}</td><td>${badge(t.kind)}</td><td>${badge(t.status, col[t.status] || '')}${t.attempts ? ` <span class="small">×${t.attempts}</span>` : ''}</td><td style="max-width:420px;overflow-wrap:anywhere"><b>${esc(t.title)}</b><div class="small muted">${esc(t.detail || '')}</div></td><td class="small">${esc(t.created_by)}</td><td class="small" style="max-width:340px;overflow-wrap:anywhere">${esc(t.note || '')}</td></tr>`).join('')}</table>
+    <h3>Members</h3><table>${((r.stats || {}).members || []).map(m => `<tr><td>${esc(m.role)}</td><td class="small">wave ${m.wave}</td><td class="small">$${(+m.cost || 0).toFixed(2)}</td><td class="small mono" style="max-width:520px;overflow-wrap:anywhere">${esc(JSON.stringify(Object.fromEntries(Object.entries(m).filter(([k]) => !['role', 'wave', 'cost', 't', 'head'].includes(k)))))}</td></tr>`).join('')}</table></div>`).join('');
 }
 async function govPlan(id, decision) { try { await post('/governance/plans/' + encodeURIComponent(id), { decision }); toast(decision === 'approve' ? 'approved, build queued' : 'rejected'); render(true); } catch (e) { toast('failed: ' + e.message); } }
 async function govSet(patch) { try { await post('/governance/settings', patch); toast('saved'); render(true); } catch (e) { toast('failed: ' + e.message); } }

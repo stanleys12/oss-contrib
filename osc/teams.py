@@ -116,8 +116,11 @@ def review(opp: dict, repo: dict, path: Path, out: Path, branch: str, base: str,
     lenses = [l for l in (config.setting("REVIEW_PANEL") or []) if l in LENSES]
     if not lenses:
         return run_reviewer(opp, repo, path, out, branch, base, build, diff, rnd, model, quality, verification)
+    from .claude_runner import held_lock
     lock = path / ".osc_agent_lock"                      # held for the whole panel so no member releases it early
-    lock.write_text(f"review-panel {os.getpid()} {int(time.time())}\n")
+    own = not held_lock(lock)                            # unless a caller (the rescue swarm) already holds it
+    if own:
+        lock.write_text(f"review-panel {os.getpid()} {int(time.time())}\n")
     try:
         with ThreadPoolExecutor(max_workers=len(lenses)) as pool:
             futs = {l: pool.submit(run_reviewer, opp, repo, path, out, branch, base, build, diff, rnd, model, quality,
@@ -130,7 +133,8 @@ def review(opp: dict, repo: dict, path: Path, out: Path, branch: str, base: str,
                     log.warn(STAGE, f"panel reviewer '{l}' crashed: {e}", repo=opp["repo"])
                     results[l] = ({"_failed": True, "verdict": "revise", "required_fixes": [str(e)[:200]]}, 0.0)
     finally:
-        lock.unlink(missing_ok=True)
+        if own:
+            lock.unlink(missing_ok=True)
     merged = merge_panel({l: r for l, (r, _) in results.items()})
     cost = sum(c for _, c in results.values())
     (out / f"review_round_{rnd}.json").write_text(json.dumps(merged, indent=2))
@@ -154,6 +158,53 @@ def _signed_off(path: Path, base: str, head: str) -> bool:
     return all("Signed-off-by:" in m for m in msgs if m.strip())
 
 
+def introduced(before: dict, after: dict, n: int = 6) -> str:
+    """The lint findings an edit added, as text for the agent's next attempt ("" if none can be named)."""
+    key = lambda f: (f.get("rule"), f.get("file"), str(f.get("text"))[:80])  # noqa: E731
+    old = {key(f) for f in (before or {}).get("findings") or []}
+    new = [f for f in (after or {}).get("findings") or [] if key(f) not in old]
+    if not new:
+        return ""
+    return "; new findings: " + "; ".join(f"{f.get('file') or 'PR'}:{f.get('line') or ''} {f.get('rule')}: {f.get('text')}" for f in new[:n])
+
+
+def judge(path: Path, repo: dict, base_sha: str, new_head: str, build: dict, quality: dict, verification: dict,
+          title: str, body: str, extra_tests: list | None = None, max_growth: int | None = None) -> tuple[str, dict, dict]:
+    """The engine's own acceptance check for an agent's edits to a branch, shared by the finisher and the rescue
+    swarm. Returns (why_not, quality, verification); why_not is "" when the work may be kept: the diff is not
+    empty, every test that passed before still passes when re-run (and any new test the agent says passes really
+    does), DCO sign-offs survive, the lint score did not drop and the diff did not balloon."""
+    from .quality import lint_change
+    diff = _git(path, "diff", f"{base_sha}...{new_head}")
+    if not diff.strip():
+        return "it emptied the diff", quality, verification
+    tests, seen = [], set()
+    for t in list(build.get("tests_run") or []) + list(extra_tests or []):
+        if isinstance(t, dict) and t.get("command") not in seen:
+            seen.add(t.get("command"))
+            tests.append(t)
+    v2 = contracts.verify_build(path, base_sha, new_head, {**build, "tests_run": tests}, max_cmds=5)
+    passed_before = {t["command"] for t in verification.get("tests") or [] if t.get("passed")}
+    broke = [t["command"] for t in v2["tests"] if t.get("rerun") and not t.get("passed") and t["command"] in passed_before]
+    if broke:
+        return f"it broke {', '.join(f'`{c}`' for c in broke)}", quality, verification
+    claimed = {str(t.get("command")) for t in extra_tests or []}
+    lied = [t["command"] for t in v2["tests"] if t["command"] in claimed and t.get("rerun") and not t.get("passed")
+            and contracts.claimed_pass(t.get("claimed"))]
+    if lied:
+        return f"it said {', '.join(f'`{c}`' for c in lied)} passes, but it fails when the engine re-runs it", quality, verification
+    if repo.get("dco_required") and not _signed_off(path, base_sha, new_head):
+        return "it dropped a DCO Signed-off-by line", quality, verification
+    q2 = lint_change(path, base_sha, new_head, title or "", body or "", ai_policy=str((repo.get("raw") or {}).get("ai_policy") or ""))
+    if q2["score"] < quality.get("score", 0):
+        return f"lint score went down ({quality.get('score')} -> {q2['score']}){introduced(quality, q2)}", quality, verification
+    if max_growth is not None:
+        lines = sum(1 for l in diff.splitlines() if l[:1] in "+-" and not l.startswith(("+++", "---")))
+        if lines > max_growth:
+            return f"the diff grew to {lines} lines (limit {max_growth}); keep the change focused", quality, verification
+    return "", q2, v2
+
+
 def finish(opp: dict, repo: dict, path: Path, out: Path, branch: str, base_sha: str, head_sha: str, build: dict,
            quality: dict, verification: dict, rnd: int) -> dict:
     """Run the finisher on a branch that failed the lint gate. Returns
@@ -161,7 +212,7 @@ def finish(opp: dict, repo: dict, path: Path, out: Path, branch: str, base_sha: 
     the branch is back at head_sha and the caller keeps what it had."""
     from .claude_runner import run_claude
     from .contributor import _stage_leftovers, _test_hint, _run
-    from .quality import format_findings, lint_change
+    from .quality import format_findings
     keep = {"accepted": False, "head_sha": head_sha, "quality": quality, "verification": verification,
             "pr_title": build.get("pr_title"), "pr_body": build.get("pr_body"), "cost": 0.0}
     p = contracts.fill((config.PROMPTS_DIR / "finisher.md").read_text(), {
@@ -195,18 +246,9 @@ def finish(opp: dict, repo: dict, path: Path, out: Path, branch: str, base_sha: 
 
     if new_head == head_sha and title == build.get("pr_title") and body == build.get("pr_body"):
         return revert("it changed nothing")
-    if not _git(path, "diff", f"{base_sha}...{new_head}").strip():
-        return revert("it emptied the diff")
-    v2 = contracts.verify_build(path, base_sha, new_head, build)
-    passed_before = {t["command"] for t in verification.get("tests") or [] if t.get("passed")}
-    broke = [t["command"] for t in v2["tests"] if t.get("rerun") and not t.get("passed") and t["command"] in passed_before]
-    if broke:
-        return revert(f"it broke {', '.join(f'`{c}`' for c in broke)}")
-    if repo.get("dco_required") and not _signed_off(path, base_sha, new_head):
-        return revert("it dropped a DCO Signed-off-by line")
-    q2 = lint_change(path, base_sha, new_head, title, body, ai_policy=str((repo.get("raw") or {}).get("ai_policy") or ""))
-    if q2["score"] < quality.get("score", 0):
-        return revert(f"lint score went down ({quality.get('score')} -> {q2['score']})")
+    why, q2, v2 = judge(path, repo, base_sha, new_head, build, quality, verification, title, body)
+    if why:
+        return revert(why)
     rec.update(accepted=True, score_after=q2["score"], note="kept")
     log.ok(STAGE, f"finisher round {rnd}: lint {quality.get('score')} -> {q2['score']}, {rec['fixed']} findings fixed", repo=opp["repo"])
     return {"accepted": True, "head_sha": new_head, "quality": q2, "verification": v2, "pr_title": title, "pr_body": body,

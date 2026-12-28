@@ -316,6 +316,9 @@ def change(cid: str):
     c["repo_meta"] = db.parse_json_fields(db.row("SELECT full_name, stars, domain, language, cla_required, dco_required, has_contributing, url, raw FROM repos WHERE full_name=?", (c["repo"],)), ["raw"])
     out = osc_dir(c["repo"]) / cid
     c["artifacts"] = sorted(p.name for p in out.glob("*")) if out.exists() else []
+    from . import swarm
+    c["swarm_runs"] = swarm.runs(cid, limit=5)
+    c["rescuable"] = swarm.rescuable({**c, "diff_stats": c.get("diff_stats") or {}})
     return c
 
 
@@ -339,7 +342,7 @@ class JobReq(BaseModel):
 
 @app.post("/api/jobs")
 def post_job(j: JobReq):
-    if j.kind not in ("scan", "analyze", "analyze_top", "build", "auto", "prepare", "revise", "rereview", "comply"):
+    if j.kind not in ("scan", "analyze", "analyze_top", "build", "auto", "prepare", "revise", "rereview", "comply", "rescue"):
         raise HTTPException(400, "bad kind")
     if j.kind == "build":
         db.update("opportunities", "id", j.target, {"status": "queued", "updated_at": time.time()})
@@ -413,8 +416,10 @@ def playbook():
 def governance():
     """Governance page: today's spend vs the engine-wide cap, outward actions vs their caps, refusals, open circuit
     breakers, hook-harness blocks, and plans waiting for your approval."""
-    from . import policy
-    return policy.status()
+    from . import policy, swarm
+    return {**policy.status(), "swarm_runs": [{k: r[k] for k in ("id", "change_id", "repo", "outcome", "note", "cost_usd", "waves",
+                                                                   "started_at", "ended_at")} | {"board": (r.get("stats") or {}).get("board")}
+                                               for r in swarm.runs(limit=15)]}
 
 
 class PlanDecision(BaseModel):

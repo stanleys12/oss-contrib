@@ -168,9 +168,22 @@ DEFAULTS = {
     "FINISHER_MODEL": "sonnet",
     "FINISHER_BUDGET_USD": 2.0,
     "FINISHER_MAX_TURNS": 60,
+    # rescue swarm (osc/swarm.py): a task board + triage, coder, writer and checker for changes stuck at needs_work
+    "SWARM_SALVAGE": True,        # the daily salvage passes use the swarm instead of one more full builder round
+    "SWARM_BUDGET_USD": 5.0,      # per rescue, all members and the final panel
+    "SWARM_GATE_RESERVE_USD": 1.2,  # kept back for the review panel at the end of each wave
+    "SWARM_MAX_WAVES": 2,         # board -> panel -> (new fixes) board -> panel
+    "SWARM_MAX_TASKS": 16,
+    "SWARM_MAX_ATTEMPTS": 2,      # a task the checker or the engine bounces this often is marked stuck
+    "SWARM_CLAIM_SIZE": 4,        # code tasks offered to one developer turn
+    "SWARM_MAX_DIFF_GROWTH": 150,  # a developer turn may grow the diff to max(2x, +this many lines)
+    "SWARM_TRIAGE_MODEL": "sonnet", "SWARM_TRIAGE_BUDGET_USD": 0.4,
+    "SWARM_CODER_MODEL": "sonnet", "SWARM_CODER_BUDGET_USD": 2.0, "SWARM_CODER_MAX_TURNS": 80,
+    "SWARM_WRITER_MODEL": "sonnet", "SWARM_WRITER_BUDGET_USD": 0.8,
+    "SWARM_CHECKER_MODEL": "sonnet", "SWARM_CHECKER_BUDGET_USD": 0.8,
     "LEAN_AGENTS": True,          # agents start with only the engine's tools: no MCP/connectors, skills, user or repo settings
     "AGENT_EFFORT": "high",       # what agents inherited from the owner's settings before LEAN_AGENTS; per stage below
-    "AGENT_EFFORT_BY_STAGE": {"finish": "medium"},  # keys match a stage or its first segment; the finisher is guarded by the engine's own checks
+    "AGENT_EFFORT_BY_STAGE": {"finish": "medium", "swarm-triage": "medium", "swarm-writer": "medium", "swarm-checker": "medium"},  # keys match a stage or its first segment; the finisher is guarded by the engine's own checks
     "CACHE_FRIENDLY_PROMPT": True,  # move per-run system prompt sections (cwd, git status) out so runs share a cached prefix
     "HARNESS_MODE": "enforce",    # hook harness on every agent (osc/harness.py): enforce | audit (log only) | off
     "AI_COAUTHOR_TRAILER": True,  # keep Claude Code's Co-authored-by trailer (disclosure); False strips it

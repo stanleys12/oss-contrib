@@ -123,8 +123,8 @@ def _ready_tier1() -> list[str]:
 
 
 def salvage(day: str, limit: int = 2) -> str | None:
-    """One more revision round on recent near-miss tier-1 changes (reviewer 6+/10, openable repo)."""
-    from .contributor import revise_change, prepare_submission
+    """The rescue swarm (or one more builder round) on recent near-miss tier-1 changes (reviewer 6+/10, openable repo)."""
+    from .contributor import prepare_submission
     from .compliance import check_change
     from .opener import open_quota, blocker
     from .backoff import is_backed_off
@@ -147,9 +147,10 @@ def salvage(day: str, limit: int = 2) -> str | None:
         tried += 1
         log.info(STAGE, f"salvage {c['id']} {c['repo']} (review {c['review_score']})")
         try:
-            r = revise_change(c["id"], model=config.setting("BUILDER_MODEL"))
+            from .swarm import salvage_pass
+            r = salvage_pass(c["id"])
             cost = float(r.get("cost") or 0)
-            if r.get("status") == "ready":
+            if r.get("status") == "ready" and not r.get("hold"):
                 prepare_submission(c["id"])
                 comp = check_change(c["id"], agent=True)
                 cost += float(comp.get("cost_usd") or 0)

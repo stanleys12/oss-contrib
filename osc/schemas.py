@@ -100,3 +100,61 @@ FINISH_SCHEMA = {
     },
     "required": ["fixed", "skipped", "pr_title", "pr_body", "tests", "summary"],
 }
+
+
+# ---------------------------------------------------------------- rescue swarm (osc/swarm.py)
+_NEW_TASKS = {"type": "array", "maxItems": 4, "description": "Work you found that someone else on the board should do.",
+              "items": {"type": "object", "properties": {
+                  "kind": {"type": "string", "enum": ["code", "text", "human"]},
+                  "title": {"type": "string", "minLength": 3},
+                  "detail": {"type": "string"},
+                  "files": {"type": "array", "items": {"type": "string"}}},
+                  "required": ["kind", "title", "detail"]}}
+_RESULTS = {"type": "array", "items": {"type": "object", "properties": {
+    "task_id": {"type": "integer"},
+    "status": {"type": "string", "enum": ["done", "cannot", "human"],
+               "description": "done: fixed; cannot: tried and it is wrong or impossible (say why); human: only a person can do it here"},
+    "note": {"type": "string"}}, "required": ["task_id", "status", "note"]}}
+_TESTS = {"type": "array", "items": {"type": "object", "properties": {"command": {"type": "string"}, "result": {"type": "string"}},
+                                       "required": ["command", "result"]}}
+
+SWARM_TRIAGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "tasks": {"type": "array", "maxItems": 12, "items": {"type": "object", "properties": {
+            "kind": {"type": "string", "enum": ["code", "text", "human"]},
+            "title": {"type": "string", "minLength": 3},
+            "detail": {"type": "string"},
+            "files": {"type": "array", "items": {"type": "string"}},
+            "sources": {"type": "array", "items": {"type": "string"}, "description": "Which findings (by their [id]) this task covers."}},
+            "required": ["kind", "title", "detail", "sources"]}},
+        "dropped": {"type": "array", "items": {"type": "object", "properties": {"source": {"type": "string"}, "reason": {"type": "string"}},
+                                                 "required": ["source", "reason"]}},
+        "hopeless": {"type": "string", "description": "Empty, or why this change cannot be rescued (wrong premise, unwanted, superseded)."},
+    },
+    "required": ["tasks", "dropped", "hopeless"],
+}
+
+SWARM_CODER_SCHEMA = {
+    "type": "object",
+    "properties": {"results": _RESULTS, "new_tasks": _NEW_TASKS, "tests": _TESTS, "summary": {"type": "string"}},
+    "required": ["results", "new_tasks", "tests", "summary"],
+}
+
+SWARM_WRITER_SCHEMA = {
+    "type": "object",
+    "properties": {"results": _RESULTS, "new_tasks": _NEW_TASKS, "pr_title": {"type": "string"},
+                   "pr_body": {"type": "string"}, "summary": {"type": "string"}},
+    "required": ["results", "new_tasks", "pr_title", "pr_body", "summary"],
+}
+
+SWARM_CHECK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "checks": {"type": "array", "items": {"type": "object", "properties": {
+            "task_id": {"type": "integer"}, "addressed": {"type": "boolean"}, "note": {"type": "string"}},
+            "required": ["task_id", "addressed", "note"]}},
+        "new_tasks": _NEW_TASKS,
+    },
+    "required": ["checks", "new_tasks"],
+}
